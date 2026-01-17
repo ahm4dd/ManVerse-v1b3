@@ -10,6 +10,12 @@ import {
   type ScraperLogBundle,
   type ScraperLoggingStatus,
 } from '../services/scraper-logger.ts';
+import {
+  scraperQueue,
+  type ScraperQueueSnapshot,
+  type ScraperQueueLimits,
+  type ScraperQueueStatus,
+} from '../services/scraper-queue.ts';
 import { Providers } from '@manverse/core';
 
 const scraper = new OpenAPIHono<HonoEnv>({ defaultHook: openApiHook });
@@ -86,6 +92,34 @@ const bundleSchema: z.ZodType<ScraperLogBundle> = z.object({
   health: healthSchema,
   recentEvents: z.array(eventSchema),
   fileTail: z.array(z.string()),
+});
+
+const queueStatusSchema: z.ZodType<ScraperQueueStatus> = z.object({
+  updatedAt: z.string(),
+  global: z.object({
+    limit: z.number(),
+    active: z.number(),
+    queued: z.number(),
+  }),
+  providers: z.array(
+    z.object({
+      provider: z.nativeEnum(Providers),
+      limit: z.number(),
+      active: z.number(),
+      queued: z.number(),
+    }),
+  ),
+});
+
+const queueLimitsSchema: z.ZodType<ScraperQueueLimits> = z.object({
+  globalLimit: z.number(),
+  providerLimits: z.record(z.nativeEnum(Providers), z.number()),
+});
+
+const queueSnapshotSchema: z.ZodType<ScraperQueueSnapshot> = z.object({
+  limits: queueLimitsSchema,
+  defaults: queueLimitsSchema,
+  status: queueStatusSchema,
 });
 
 const healthRoute = createRoute({
@@ -220,5 +254,57 @@ const loggingExportRoute = createRoute({
 });
 
 scraper.openapi(loggingExportRoute, (c) => jsonSuccess(c, scraperLogger.bundle()));
+
+const queueStatusRoute = createRoute({
+  method: 'get',
+  path: '/limits',
+  tags: ['scraper'],
+  responses: {
+    200: {
+      description: 'Scraper queue limits and status',
+      content: {
+        'application/json': {
+          schema: queueSnapshotSchema,
+        },
+      },
+    },
+  },
+});
+
+scraper.openapi(queueStatusRoute, (c) => jsonSuccess(c, scraperQueue.snapshot()));
+
+const queueUpdateRoute = createRoute({
+  method: 'post',
+  path: '/limits',
+  tags: ['scraper'],
+  request: {
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({
+            globalLimit: z.number().int().min(1).max(10).optional(),
+            providerLimits: z.record(z.nativeEnum(Providers), z.number().int().min(1).max(10)).optional(),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Updated scraper queue limits',
+      content: {
+        'application/json': {
+          schema: queueSnapshotSchema,
+        },
+      },
+    },
+  },
+});
+
+scraper.openapi(queueUpdateRoute, (c) => {
+  const payload = c.req.valid('json');
+  scraperQueue.updateLimits(payload);
+  return jsonSuccess(c, scraperQueue.snapshot());
+});
 
 export default scraper;

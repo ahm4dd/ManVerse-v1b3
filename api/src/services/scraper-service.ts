@@ -10,6 +10,7 @@ import {
 } from '@manverse/scrapers';
 import puppeteer, { type Browser, type Page } from 'puppeteer';
 import { MemoryCache } from '../utils/cache.ts';
+import { scraperQueue, type ScraperOperation } from './scraper-queue.ts';
 
 type Provider = typeof Providers[keyof typeof Providers];
 
@@ -241,6 +242,15 @@ export class ScraperService {
     }
   }
 
+  private async runQueued<T>(
+    provider: Provider,
+    operation: ScraperOperation,
+    run: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    return scraperQueue.enqueue(provider, operation, run, signal);
+  }
+
   async search(
     query: string,
     page = 1,
@@ -267,10 +277,16 @@ export class ScraperService {
       }
     }
     return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.search, async () => {
-      const result = await this.withPage(
+      const result = await this.runQueued(
         provider,
-        (pageInstance, scraper) => scraper.search(false, pageInstance, query, page),
-        { blockResources: provider !== Providers.MangaFire, signal: options?.signal },
+        'search',
+        () =>
+          this.withPage(
+            provider,
+            (pageInstance, scraper) => scraper.search(false, pageInstance, query, page),
+            { blockResources: provider !== Providers.MangaFire, signal: options?.signal },
+          ),
+        options?.signal,
       );
       if (result.results.length > 0) {
         ScraperService.diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.search);
@@ -300,10 +316,16 @@ export class ScraperService {
       }
     }
     return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.details, async () => {
-      const result = await this.withPage(
+      const result = await this.runQueued(
         provider,
-        (pageInstance, scraper) => scraper.checkManhwa(pageInstance, id),
-        { blockResources: provider !== Providers.MangaFire, signal: options?.signal },
+        'details',
+        () =>
+          this.withPage(
+            provider,
+            (pageInstance, scraper) => scraper.checkManhwa(pageInstance, id),
+            { blockResources: provider !== Providers.MangaFire, signal: options?.signal },
+          ),
+        options?.signal,
       );
       if (result.chapters?.length) {
         ScraperService.diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.details);
@@ -326,10 +348,16 @@ export class ScraperService {
       }
     }
     return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.chapter, async () => {
-      const result = await this.withPage(
+      const result = await this.runQueued(
         provider,
-        (pageInstance, scraper) => scraper.checkManhwaChapter(pageInstance, id),
-        { blockResources: provider !== Providers.MangaFire, signal: options?.signal },
+        'chapter',
+        () =>
+          this.withPage(
+            provider,
+            (pageInstance, scraper) => scraper.checkManhwaChapter(pageInstance, id),
+            { blockResources: provider !== Providers.MangaFire, signal: options?.signal },
+          ),
+        options?.signal,
       );
       if (!result.length) {
         throw new Error('No chapter images found');
@@ -345,94 +373,104 @@ export class ScraperService {
     referer?: string,
     options?: { signal?: AbortSignal },
   ): Promise<{ buffer: Uint8Array; contentType: string | null }> {
-    const browser = await this.getBrowser();
-    const scraper = this.getScraper(provider);
-    ScraperService.cleanupStalePages();
-    const page = await browser.newPage();
-    ScraperService.activePages.set(page, { startedAt: Date.now(), provider });
+    return this.runQueued(
+      provider,
+      'image',
+      async () => {
+        const browser = await this.getBrowser();
+        const scraper = this.getScraper(provider);
+        ScraperService.cleanupStalePages();
+        const page = await browser.newPage();
+        ScraperService.activePages.set(page, { startedAt: Date.now(), provider });
 
-    const configuredTimeout = scraper.config.timeout ?? DEFAULT_PAGE_HARD_TIMEOUT_MS;
-    const hardTimeoutMs = Math.min(Math.max(30000, configuredTimeout * 2), DEFAULT_PAGE_HARD_TIMEOUT_MS);
-    const hardTimeoutId = setTimeout(() => {
-      if (!ScraperService.activePages.has(page)) return;
-      ScraperService.activePages.delete(page);
-      void ScraperService.safeClosePage(page);
-    }, hardTimeoutMs);
-    const abortHandler = () => {
-      if (!ScraperService.activePages.has(page)) return;
-      ScraperService.activePages.delete(page);
-      void ScraperService.safeClosePage(page);
-    };
+        const configuredTimeout = scraper.config.timeout ?? DEFAULT_PAGE_HARD_TIMEOUT_MS;
+        const hardTimeoutMs = Math.min(
+          Math.max(30000, configuredTimeout * 2),
+          DEFAULT_PAGE_HARD_TIMEOUT_MS,
+        );
+        const hardTimeoutId = setTimeout(() => {
+          if (!ScraperService.activePages.has(page)) return;
+          ScraperService.activePages.delete(page);
+          void ScraperService.safeClosePage(page);
+        }, hardTimeoutMs);
+        const abortHandler = () => {
+          if (!ScraperService.activePages.has(page)) return;
+          ScraperService.activePages.delete(page);
+          void ScraperService.safeClosePage(page);
+        };
 
-    try {
-      if (options?.signal) {
-        if (options.signal.aborted) {
-          throw new Error('Request aborted');
-        }
-        options.signal.addEventListener('abort', abortHandler, { once: true });
-      }
-      await page.setViewport(DEFAULT_VIEWPORT);
-      await page.setCacheEnabled(true);
-      await page.evaluateOnNewDocument(() => {
-        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-        Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
-        Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
-        Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
-        const chrome = (window as typeof window & { chrome?: Record<string, unknown> }).chrome;
-        if (!chrome) {
-          (window as typeof window & { chrome: Record<string, unknown> }).chrome = { runtime: {} };
-        }
-      });
-      if (scraper.config.timeout) {
-        page.setDefaultNavigationTimeout(scraper.config.timeout);
-        page.setDefaultTimeout(scraper.config.timeout);
-      }
-      if (scraper.config.headers?.userAgent) {
-        await page.setUserAgent(scraper.config.headers.userAgent);
-      }
-      const extraHeaders: Record<string, string> = {
-        'Accept-Language': 'en-US,en;q=0.9',
-      };
-      const appliedReferer =
-        referer ||
-        scraper.config.headers?.referer ||
-        scraper.config.baseUrl;
-      if (appliedReferer) {
-        extraHeaders.Referer = appliedReferer;
-      }
-      await page.setExtraHTTPHeaders(extraHeaders);
-
-      if (appliedReferer && appliedReferer !== url) {
         try {
-          await page.goto(appliedReferer, {
-            waitUntil: 'domcontentloaded',
-            timeout: Math.min(15000, scraper.config.timeout ?? 15000),
+          if (options?.signal) {
+            if (options.signal.aborted) {
+              throw new Error('Request aborted');
+            }
+            options.signal.addEventListener('abort', abortHandler, { once: true });
+          }
+          await page.setViewport(DEFAULT_VIEWPORT);
+          await page.setCacheEnabled(true);
+          await page.evaluateOnNewDocument(() => {
+            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+            Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
+            Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
+            Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+            const chrome = (window as typeof window & { chrome?: Record<string, unknown> }).chrome;
+            if (!chrome) {
+              (window as typeof window & { chrome: Record<string, unknown> }).chrome = { runtime: {} };
+            }
           });
-        } catch {
-          // Ignore referer warmup failures.
+          if (scraper.config.timeout) {
+            page.setDefaultNavigationTimeout(scraper.config.timeout);
+            page.setDefaultTimeout(scraper.config.timeout);
+          }
+          if (scraper.config.headers?.userAgent) {
+            await page.setUserAgent(scraper.config.headers.userAgent);
+          }
+          const extraHeaders: Record<string, string> = {
+            'Accept-Language': 'en-US,en;q=0.9',
+          };
+          const appliedReferer =
+            referer ||
+            scraper.config.headers?.referer ||
+            scraper.config.baseUrl;
+          if (appliedReferer) {
+            extraHeaders.Referer = appliedReferer;
+          }
+          await page.setExtraHTTPHeaders(extraHeaders);
+
+          if (appliedReferer && appliedReferer !== url) {
+            try {
+              await page.goto(appliedReferer, {
+                waitUntil: 'domcontentloaded',
+                timeout: Math.min(15000, scraper.config.timeout ?? 15000),
+              });
+            } catch {
+              // Ignore referer warmup failures.
+            }
+          }
+
+          const response = await page.goto(url, {
+            waitUntil: 'networkidle2',
+            timeout: scraper.config.timeout ?? 60000,
+          });
+
+          if (!response) {
+            throw new Error('Image response missing');
+          }
+
+          const buffer = await response.buffer();
+          const contentType = response.headers()['content-type'] ?? null;
+          return { buffer: buffer ?? new Uint8Array(), contentType };
+        } finally {
+          if (options?.signal) {
+            options.signal.removeEventListener('abort', abortHandler);
+          }
+          clearTimeout(hardTimeoutId);
+          ScraperService.activePages.delete(page);
+          await ScraperService.safeClosePage(page);
         }
-      }
-
-      const response = await page.goto(url, {
-        waitUntil: 'networkidle2',
-        timeout: scraper.config.timeout ?? 60000,
-      });
-
-      if (!response) {
-        throw new Error('Image response missing');
-      }
-
-      const buffer = await response.buffer();
-      const contentType = response.headers()['content-type'] ?? null;
-      return { buffer: buffer ?? new Uint8Array(), contentType };
-    } finally {
-      if (options?.signal) {
-        options.signal.removeEventListener('abort', abortHandler);
-      }
-      clearTimeout(hardTimeoutId);
-      ScraperService.activePages.delete(page);
-      await ScraperService.safeClosePage(page);
-    }
+      },
+      options?.signal,
+    );
   }
 
   async close(): Promise<void> {

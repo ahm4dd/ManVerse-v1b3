@@ -144,6 +144,36 @@ export interface ScraperLogBundle {
   fileTail: string[];
 }
 
+export interface ScraperQueueGlobalStatus {
+  limit: number;
+  active: number;
+  queued: number;
+}
+
+export interface ScraperQueueProviderStatus {
+  provider: ProviderType;
+  limit: number;
+  active: number;
+  queued: number;
+}
+
+export interface ScraperQueueStatus {
+  updatedAt: string;
+  global: ScraperQueueGlobalStatus;
+  providers: ScraperQueueProviderStatus[];
+}
+
+export interface ScraperQueueLimits {
+  globalLimit: number;
+  providerLimits: Record<ProviderType, number>;
+}
+
+export interface ScraperQueueSnapshot {
+  limits: ScraperQueueLimits;
+  defaults: ScraperQueueLimits;
+  status: ScraperQueueStatus;
+}
+
 export interface SearchResult {
   results: Series[];
   currentPage: number;

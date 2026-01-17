@@ -13,8 +13,14 @@ import { apiRequest, getApiUrl } from '../lib/api-client';
 import { api } from '../lib/api';
 import { buildRedirectUri } from '../lib/anilist-redirect';
 import { useTheme, themes, type Theme, type ThemeOverrides, type CustomTheme } from '../lib/theme';
-import type { ScraperLogHealth, ScraperLoggingStatus, ScraperOperation } from '../types';
-import { providerShortLabel } from '../lib/providers';
+import type {
+  ScraperLogHealth,
+  ScraperLoggingStatus,
+  ScraperOperation,
+  ScraperQueueSnapshot,
+  ScraperQueueLimits,
+} from '../types';
+import { providerOptions, providerShortLabel, Providers } from '../lib/providers';
 import { rendererLogger, type RendererLogStatus } from '../lib/renderer-logger';
 
 export type SettingsSection = 'account' | 'app' | 'hosting' | 'themes' | 'scrapers';
@@ -93,6 +99,11 @@ const Settings: React.FC<SettingsProps> = ({
   const [scraperLoggingStatus, setScraperLoggingStatus] =
     useState<ScraperLoggingStatus | null>(null);
   const [scraperLoggingBusy, setScraperLoggingBusy] = useState(false);
+  const [scraperQueueSnapshot, setScraperQueueSnapshot] = useState<ScraperQueueSnapshot | null>(null);
+  const [scraperQueueDraft, setScraperQueueDraft] = useState<ScraperQueueLimits | null>(null);
+  const [scraperQueueDirty, setScraperQueueDirty] = useState(false);
+  const [scraperQueueBusy, setScraperQueueBusy] = useState(false);
+  const [scraperQueueError, setScraperQueueError] = useState<string | null>(null);
   const [desktopLogStatus, setDesktopLogStatus] = useState<DesktopLogStatus | null>(null);
   const [desktopCrashStatus, setDesktopCrashStatus] = useState<DesktopCrashStatus | null>(null);
   const [desktopLoggingBusy, setDesktopLoggingBusy] = useState(false);
@@ -140,9 +151,10 @@ const Settings: React.FC<SettingsProps> = ({
     setScraperLoading(true);
     setScraperError(null);
     try {
-      const [healthResult, statusResult] = await Promise.allSettled([
+      const [healthResult, statusResult, queueResult] = await Promise.allSettled([
         api.getScraperHealth(),
         api.getScraperLoggingStatus(),
+        api.getScraperQueueSnapshot(),
       ]);
       if (healthResult.status === 'fulfilled') {
         setScraperHealth(healthResult.value);
@@ -150,17 +162,34 @@ const Settings: React.FC<SettingsProps> = ({
       if (statusResult.status === 'fulfilled') {
         setScraperLoggingStatus(statusResult.value);
       }
+      if (queueResult.status === 'fulfilled') {
+        setScraperQueueSnapshot(queueResult.value);
+        if (!scraperQueueDirty) {
+          setScraperQueueDraft(queueResult.value.limits);
+        }
+      }
       if (healthResult.status === 'rejected' || statusResult.status === 'rejected') {
         const error = healthResult.status === 'rejected'
           ? healthResult.reason
           : statusResult.status === 'rejected'
             ? statusResult.reason
-            : null;
+            : queueResult.status === 'rejected'
+              ? queueResult.reason
+              : null;
         if (error) {
           setScraperError(
             error instanceof Error ? error.message : 'Failed to load scraper logging',
           );
         }
+      }
+      if (queueResult.status === 'rejected') {
+        setScraperQueueError(
+          queueResult.reason instanceof Error
+            ? queueResult.reason.message
+            : 'Failed to load scraper limits',
+        );
+      } else {
+        setScraperQueueError(null);
       }
     } catch (error) {
       setScraperError(
@@ -221,6 +250,110 @@ const Settings: React.FC<SettingsProps> = ({
       );
     } finally {
       setScraperLoggingBusy(false);
+    }
+  };
+
+  const updateQueueDraft = (
+    updater: (current: ScraperQueueLimits) => ScraperQueueLimits,
+  ) => {
+    setScraperQueueDraft((current) => {
+      if (!current) return current;
+      const next = updater(current);
+      return next;
+    });
+    setScraperQueueDirty(true);
+  };
+
+  const parseLimitValue = (value: number, fallback: number) => {
+    if (!Number.isFinite(value)) return fallback;
+    return Math.max(1, Math.min(10, Math.floor(value)));
+  };
+
+  const renderLimitStepper = (
+    value: number,
+    onChange: (next: number) => void,
+    options?: { min?: number; max?: number; disabled?: boolean },
+  ) => {
+    const min = options?.min ?? 1;
+    const max = options?.max ?? 10;
+    const disabled = options?.disabled ?? false;
+    const canDecrease = value > min && !disabled;
+    const canIncrease = value < max && !disabled;
+    return (
+      <div className="inline-flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onChange(value - 1)}
+          disabled={!canDecrease}
+          className="h-8 w-8 rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-100 transition disabled:opacity-40"
+        >
+          -
+        </button>
+        <div className="min-w-[3rem] rounded-lg border border-white/10 bg-surface px-3 py-1 text-center text-sm text-white">
+          {value}
+        </div>
+        <button
+          type="button"
+          onClick={() => onChange(value + 1)}
+          disabled={!canIncrease}
+          className="h-8 w-8 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-100 transition disabled:opacity-40"
+        >
+          +
+        </button>
+      </div>
+    );
+  };
+
+  const handleQueueLimitChange = (providerId: keyof ScraperQueueLimits['providerLimits'], value: number) => {
+    updateQueueDraft((current) => ({
+      ...current,
+      providerLimits: {
+        ...current.providerLimits,
+        [providerId]: parseLimitValue(value, current.providerLimits[providerId] ?? 1),
+      },
+    }));
+  };
+
+  const handleGlobalLimitChange = (value: number) => {
+    updateQueueDraft((current) => ({
+      ...current,
+      globalLimit: parseLimitValue(value, current.globalLimit),
+    }));
+  };
+
+  const handleApplyQueueLimits = async () => {
+    if (!scraperQueueDraft) return;
+    setScraperQueueBusy(true);
+    setScraperQueueError(null);
+    try {
+      const snapshot = await api.setScraperQueueLimits(scraperQueueDraft);
+      setScraperQueueSnapshot(snapshot);
+      setScraperQueueDraft(snapshot.limits);
+      setScraperQueueDirty(false);
+    } catch (error) {
+      setScraperQueueError(
+        error instanceof Error ? error.message : 'Failed to update scraper limits',
+      );
+    } finally {
+      setScraperQueueBusy(false);
+    }
+  };
+
+  const handleResetQueueLimits = async () => {
+    if (!scraperQueueSnapshot) return;
+    setScraperQueueBusy(true);
+    setScraperQueueError(null);
+    try {
+      const snapshot = await api.setScraperQueueLimits(scraperQueueSnapshot.defaults);
+      setScraperQueueSnapshot(snapshot);
+      setScraperQueueDraft(snapshot.limits);
+      setScraperQueueDirty(false);
+    } catch (error) {
+      setScraperQueueError(
+        error instanceof Error ? error.message : 'Failed to reset scraper limits',
+      );
+    } finally {
+      setScraperQueueBusy(false);
     }
   };
 
@@ -391,7 +524,7 @@ const Settings: React.FC<SettingsProps> = ({
   };
 
   useEffect(() => {
-    if (activeSection !== 'scrapers') return;
+    if (activeSection !== 'scrapers' && activeSection !== 'app') return;
     void loadScraperHealth();
     void loadDesktopLogging();
     loadRendererLogging();
@@ -826,6 +959,112 @@ const Settings: React.FC<SettingsProps> = ({
               </button>
             </div>
           </div>
+        )}
+      </div>
+
+      <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-xl font-bold text-white">Scraper capacity</h2>
+            <p className="text-base text-gray-300 mt-2">
+              Control how many provider requests run in parallel.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleApplyQueueLimits}
+              disabled={!scraperQueueDirty || scraperQueueBusy || !scraperQueueDraft}
+              className="px-4 py-2 rounded-lg text-xs font-bold border border-primary bg-primary text-black disabled:opacity-60"
+            >
+              Apply
+            </button>
+            <button
+              onClick={handleResetQueueLimits}
+              disabled={scraperQueueBusy || !scraperQueueSnapshot}
+              className="px-4 py-2 rounded-lg text-xs font-bold border border-white/10 text-gray-200 hover:text-white disabled:opacity-60"
+            >
+              Reset defaults
+            </button>
+          </div>
+        </div>
+
+        {scraperQueueError && (
+          <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+            {scraperQueueError}
+          </div>
+        )}
+
+        {!scraperQueueSnapshot || !scraperQueueDraft ? (
+          <div className="mt-4 rounded-xl border border-white/10 bg-surfaceHighlight/40 p-4 text-sm text-gray-400">
+            Scraper controls are unavailable. Make sure the API is running.
+          </div>
+        ) : (
+          <>
+            <div className="mt-6 grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+                <div className="text-xs text-gray-500 uppercase tracking-wide">Global limit</div>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  {renderLimitStepper(
+                    scraperQueueDraft.globalLimit,
+                    (next) => handleGlobalLimitChange(next),
+                    { disabled: scraperQueueBusy },
+                  )}
+                  <div className="text-xs text-gray-400">
+                    Active {scraperQueueSnapshot.status.global.active} / {scraperQueueSnapshot.status.global.limit}
+                  </div>
+                </div>
+              </div>
+              <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+                <div className="text-xs text-gray-500 uppercase tracking-wide">Queue status</div>
+                <div className="mt-2 text-sm text-gray-200">
+                  {scraperQueueSnapshot.status.global.queued} waiting ·{' '}
+                  {scraperQueueSnapshot.status.providers.filter((entry) => entry.active > 0).length} providers active
+                </div>
+                <div className="mt-1 text-xs text-gray-500">
+                  Changes apply immediately; restart resets to defaults.
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-6 grid gap-3 sm:grid-cols-2">
+              {providerOptions.map((provider) => {
+                const status = scraperQueueSnapshot.status.providers.find(
+                  (entry) => entry.provider === provider.id,
+                );
+                const limitValue = scraperQueueDraft.providerLimits[provider.id];
+                return (
+                  <div
+                    key={provider.id}
+                    className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="text-sm font-semibold text-white">
+                        {providerShortLabel(provider.id)}
+                      </div>
+                      <div className="text-xs text-gray-400">
+                        {status ? `${status.active} active · ${status.queued} queued` : '—'}
+                      </div>
+                    </div>
+                    <div className="mt-2 flex items-center gap-3">
+                      {renderLimitStepper(
+                        limitValue ?? 1,
+                        (next) => handleQueueLimitChange(provider.id, next),
+                        { disabled: scraperQueueBusy },
+                      )}
+                      <div className="text-xs text-gray-400">
+                        Limit {limitValue ?? 1}
+                      </div>
+                    </div>
+                    {provider.id === Providers.MangaFire && (
+                      <div className="mt-2 text-[11px] text-gray-500">
+                        MangaFire is kept a bit stricter to avoid refresh loops.
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </div>
     </div>

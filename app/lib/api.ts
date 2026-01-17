@@ -6,6 +6,8 @@ import {
   ScraperLogEvent,
   ScraperLoggingStatus,
   ScraperLogBundle,
+  ScraperQueueSnapshot,
+  ScraperQueueLimits,
 } from '../types';
 import { anilistApi, SearchFilters } from './anilist';
 import { apiRequest, getApiUrl, getStoredToken } from './api-client';
@@ -658,6 +660,18 @@ export const api = {
 
   getScraperLogBundle: async (): Promise<ScraperLogBundle> => {
     return apiRequest<ScraperLogBundle>('/api/scraper/logging/export', { skipAuth: true });
+  },
+
+  getScraperQueueSnapshot: async (): Promise<ScraperQueueSnapshot> => {
+    return apiRequest<ScraperQueueSnapshot>('/api/scraper/limits', { skipAuth: true });
+  },
+
+  setScraperQueueLimits: async (payload: Partial<ScraperQueueLimits>): Promise<ScraperQueueSnapshot> => {
+    return apiRequest<ScraperQueueSnapshot>('/api/scraper/limits', {
+      method: 'POST',
+      skipAuth: true,
+      body: JSON.stringify(payload),
+    });
   },
 
   getProviderMappings: async (anilistId: string): Promise<ProviderMapping[]> => {
