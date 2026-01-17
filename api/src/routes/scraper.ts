@@ -112,6 +112,7 @@ const queueStatusSchema: z.ZodType<ScraperQueueStatus> = z.object({
 });
 
 const queueLimitsSchema: z.ZodType<ScraperQueueLimits> = z.object({
+  enabled: z.boolean(),
   globalLimit: z.number(),
   providerLimits: z.record(z.nativeEnum(Providers), z.number()),
 });
@@ -282,6 +283,7 @@ const queueUpdateRoute = createRoute({
       content: {
         'application/json': {
           schema: z.object({
+            enabled: z.boolean().optional(),
             globalLimit: z.number().int().min(1).max(10).optional(),
             providerLimits: z.record(z.nativeEnum(Providers), z.number().int().min(1).max(10)).optional(),
           }),

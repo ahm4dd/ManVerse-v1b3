@@ -164,6 +164,7 @@ export interface ScraperQueueStatus {
 }
 
 export interface ScraperQueueLimits {
+  enabled: boolean;
   globalLimit: number;
   providerLimits: Record<ProviderType, number>;
 }

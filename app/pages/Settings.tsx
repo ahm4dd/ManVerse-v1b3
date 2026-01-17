@@ -289,9 +289,18 @@ const Settings: React.FC<SettingsProps> = ({
         >
           -
         </button>
-        <div className="min-w-[3rem] rounded-lg border border-white/10 bg-surface px-3 py-1 text-center text-sm text-white">
-          {value}
-        </div>
+        <input
+          type="text"
+          inputMode="numeric"
+          value={String(value)}
+          onChange={(event) => {
+            const nextValue = Number(event.target.value);
+            if (Number.isNaN(nextValue)) return;
+            onChange(nextValue);
+          }}
+          disabled={disabled}
+          className="h-8 w-16 rounded-lg border border-white/10 bg-surface px-2 text-center text-sm text-white disabled:opacity-40"
+        />
         <button
           type="button"
           onClick={() => onChange(value + 1)}
@@ -351,6 +360,26 @@ const Settings: React.FC<SettingsProps> = ({
     } catch (error) {
       setScraperQueueError(
         error instanceof Error ? error.message : 'Failed to reset scraper limits',
+      );
+    } finally {
+      setScraperQueueBusy(false);
+    }
+  };
+
+  const handleToggleQueueEnabled = async () => {
+    if (!scraperQueueDraft) return;
+    setScraperQueueBusy(true);
+    setScraperQueueError(null);
+    try {
+      const snapshot = await api.setScraperQueueLimits({
+        enabled: !scraperQueueDraft.enabled,
+      });
+      setScraperQueueSnapshot(snapshot);
+      setScraperQueueDraft(snapshot.limits);
+      setScraperQueueDirty(false);
+    } catch (error) {
+      setScraperQueueError(
+        error instanceof Error ? error.message : 'Failed to update scraper capacity',
       );
     } finally {
       setScraperQueueBusy(false);
@@ -963,19 +992,30 @@ const Settings: React.FC<SettingsProps> = ({
       </div>
 
       <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="text-xl font-bold text-white">Scraper capacity</h2>
-            <p className="text-base text-gray-300 mt-2">
-              Control how many provider requests run in parallel.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={handleApplyQueueLimits}
-              disabled={!scraperQueueDirty || scraperQueueBusy || !scraperQueueDraft}
-              className="px-4 py-2 rounded-lg text-xs font-bold border border-primary bg-primary text-black disabled:opacity-60"
-            >
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-xl font-bold text-white">Scraper capacity</h2>
+              <p className="text-base text-gray-300 mt-2">
+                Control how many provider requests run in parallel.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={handleToggleQueueEnabled}
+                disabled={scraperQueueBusy || !scraperQueueDraft}
+                className={`px-4 py-2 rounded-lg text-xs font-bold border transition-colors disabled:opacity-60 ${
+                  scraperQueueDraft?.enabled
+                    ? 'bg-emerald-500/20 text-emerald-100 border-emerald-500/40'
+                    : 'bg-rose-500/20 text-rose-100 border-rose-500/40'
+                }`}
+              >
+                {scraperQueueDraft?.enabled ? 'Capacity on' : 'Capacity off'}
+              </button>
+              <button
+                onClick={handleApplyQueueLimits}
+                disabled={!scraperQueueDirty || scraperQueueBusy || !scraperQueueDraft}
+                className="px-4 py-2 rounded-lg text-xs font-bold border border-primary bg-primary text-black disabled:opacity-60"
+              >
               Apply
             </button>
             <button
@@ -988,11 +1028,16 @@ const Settings: React.FC<SettingsProps> = ({
           </div>
         </div>
 
-        {scraperQueueError && (
-          <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
-            {scraperQueueError}
-          </div>
-        )}
+          {scraperQueueError && (
+            <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+              {scraperQueueError}
+            </div>
+          )}
+          {scraperQueueDraft && !scraperQueueDraft.enabled && (
+            <div className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+              Capacity control is off. Requests will run without limits until you turn it back on.
+            </div>
+          )}
 
         {!scraperQueueSnapshot || !scraperQueueDraft ? (
           <div className="mt-4 rounded-xl border border-white/10 bg-surfaceHighlight/40 p-4 text-sm text-gray-400">

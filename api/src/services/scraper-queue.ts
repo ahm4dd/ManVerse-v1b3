@@ -5,6 +5,7 @@ export type Provider = (typeof Providers)[keyof typeof Providers];
 export type ScraperOperation = 'search' | 'details' | 'chapters' | 'chapter' | 'image';
 
 export type ScraperQueueLimits = {
+  enabled: boolean;
   globalLimit: number;
   providerLimits: Record<Provider, number>;
 };
@@ -61,6 +62,7 @@ type QueueTask<T> = {
 };
 
 class ScraperQueue {
+  private enabled = true;
   private globalLimit = DEFAULT_GLOBAL_LIMIT;
   private providerLimits = new Map<Provider, number>(Object.entries(DEFAULT_PROVIDER_LIMITS) as [Provider, number][]);
   private activeGlobal = 0;
@@ -70,6 +72,7 @@ class ScraperQueue {
 
   getDefaults(): ScraperQueueLimits {
     return {
+      enabled: true,
       globalLimit: DEFAULT_GLOBAL_LIMIT,
       providerLimits: { ...DEFAULT_PROVIDER_LIMITS },
     };
@@ -77,12 +80,16 @@ class ScraperQueue {
 
   getLimits(): ScraperQueueLimits {
     return {
+      enabled: this.enabled,
       globalLimit: this.globalLimit,
       providerLimits: this.getProviderLimits(),
     };
   }
 
   updateLimits(limits: Partial<ScraperQueueLimits>): ScraperQueueLimits {
+    if (typeof limits.enabled === 'boolean') {
+      this.enabled = limits.enabled;
+    }
     if (typeof limits.globalLimit === 'number') {
       this.globalLimit = clampLimit(limits.globalLimit, this.globalLimit);
     }
@@ -156,6 +163,11 @@ class ScraperQueue {
         signal.addEventListener('abort', abortHandler, { once: true });
       }
 
+      if (!this.enabled) {
+        this.startTask(task);
+        return;
+      }
+
       this.getQueue(provider).push(task as QueueTask<unknown>);
       this.scheduleDrain();
     });
@@ -203,6 +215,22 @@ class ScraperQueue {
   private drain() {
     let progressed = true;
     const providers = Object.values(Providers);
+
+    if (!this.enabled) {
+      for (const provider of providers) {
+        const queue = this.getQueue(provider);
+        while (queue.length) {
+          const task = queue.shift();
+          if (!task) break;
+          if (task.signal?.aborted) {
+            task.reject(new Error('Request aborted'));
+            continue;
+          }
+          this.startTask(task);
+        }
+      }
+      return;
+    }
 
     while (progressed) {
       progressed = false;
