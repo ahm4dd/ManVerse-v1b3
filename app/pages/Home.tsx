@@ -8,6 +8,8 @@ import HeroCarousel from '../components/HeroCarousel';
 import LoginBanner from '../components/LoginBanner';
 import HistoryCard from '../components/HistoryCard';
 import SidebarList from '../components/SidebarList';
+import ProviderStatusPills from '../components/ProviderStatusPills';
+import ProviderHealthPanel from '../components/ProviderHealthPanel';
 import { FilterState } from '../components/SearchFilters';
 import { motion } from 'framer-motion';
 import { SortIcon } from '../components/Icons';
@@ -21,6 +23,12 @@ import {
   providerShortLabel,
 } from '../lib/providers';
 import { useMediaQuery } from '../lib/useMediaQuery';
+import { useScraperStatus } from '../lib/useScraperStatus';
+import {
+  getProviderErrorInfo,
+  type ProviderErrorInfo,
+  type ProviderSearchStatus,
+} from '../lib/provider-status';
 
 interface HomeProps {
   onNavigate: (view: string, data?: any) => void;
@@ -44,8 +52,6 @@ interface ContinueItem {
   source: Source;
   progressSource: 'AniList' | 'Local';
 }
-
-type ProviderSearchStatus = 'pending' | 'success' | 'failed';
 
 const Home: React.FC<HomeProps> = ({ 
   onNavigate, 
@@ -77,6 +83,10 @@ const Home: React.FC<HomeProps> = ({
   const [searchProviderStatuses, setSearchProviderStatuses] = useState<
     Record<ProviderType, ProviderSearchStatus>
   >({});
+  const [searchProviderErrors, setSearchProviderErrors] = useState<
+    Record<ProviderType, ProviderErrorInfo>
+  >({});
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [homeHydrated, setHomeHydrated] = useState(false);
   const [pageInput, setPageInput] = useState('1');
   const searchPageCacheRef = useRef<Record<string, Record<number, Series[]>>>({});
@@ -125,6 +135,9 @@ const Home: React.FC<HomeProps> = ({
 
   // Discovery Mode enabled if there is a search query OR GLOBAL filters are applied
   const isDiscoveryMode = globalSearchQuery.length > 0 || isFiltersDirty;
+  const showProviderHealth =
+    isDiscoveryMode && (globalSearchSource === 'AllProviders' || isProviderSource(globalSearchSource));
+  const { health: scraperHealth, queue: scraperQueue } = useScraperStatus(showProviderHealth);
   const searchContextKey = useMemo(() => {
     return JSON.stringify({
       q: globalSearchQuery.trim(),
@@ -140,13 +153,19 @@ const Home: React.FC<HomeProps> = ({
         id: providerId,
         label: providerShortLabel(providerId),
         status: searchProviderStatuses[providerId] ?? 'pending',
+        error: searchProviderErrors[providerId],
       }));
-  }, [searchProviderStatuses]);
+  }, [searchProviderErrors, searchProviderStatuses]);
   const providerStatusValues = Object.values(searchProviderStatuses);
   const providerSearchAllDone =
     providerStatusValues.length > 0 && providerStatusValues.every((status) => status !== 'pending');
   const providerSearchAllFailed =
     providerStatusValues.length > 0 && providerStatusValues.every((status) => status === 'failed');
+  const providerFailureSummary = useMemo(
+    () =>
+      providerStatusList.filter((provider) => provider.status === 'failed' && provider.error),
+    [providerStatusList],
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -538,6 +557,8 @@ const Home: React.FC<HomeProps> = ({
       setSearchHasMore(false);
       setSearchLoadingMore(false);
       setSearchProviderStatuses({});
+      setSearchProviderErrors({});
+      setSearchError(null);
       return;
     }
 
@@ -559,9 +580,12 @@ const Home: React.FC<HomeProps> = ({
     setSearchHasMore(false);
     setSearchLoadingMore(false);
     setSearchProviderStatuses(initialStatuses);
+    setSearchProviderErrors({});
+    setSearchError(null);
     if (totalProviders === 0) {
       setLoading(false);
       setSearchProviderStatuses({});
+      setSearchProviderErrors({});
       return;
     }
 
@@ -587,12 +611,22 @@ const Home: React.FC<HomeProps> = ({
             ...prev,
             [providerId]: 'success',
           }));
-        } catch {
+          setSearchProviderErrors((prev) => {
+            if (!prev[providerId]) return prev;
+            const { [providerId]: _, ...rest } = prev;
+            return rest;
+          });
+        } catch (error) {
           // Ignore provider failures for aggregated search.
           if (searchAllProvidersTokenRef.current !== token) return;
+          const errorInfo = getProviderErrorInfo(error);
           setSearchProviderStatuses((prev) => ({
             ...prev,
             [providerId]: 'failed',
+          }));
+          setSearchProviderErrors((prev) => ({
+            ...prev,
+            [providerId]: errorInfo,
           }));
         } finally {
           if (searchAllProvidersTokenRef.current !== token) return;
@@ -623,6 +657,7 @@ const Home: React.FC<HomeProps> = ({
     if (isProviderSearch && !globalSearchQuery.trim()) {
       setSearchResults([]);
       setSearchHasMore(false);
+      setSearchError(null);
       return;
     }
     if (!append) setLoading(true);
@@ -663,10 +698,18 @@ const Home: React.FC<HomeProps> = ({
         return;
       }
       if (isProviderSource(globalSearchSource)) {
-        const meta = await api.searchProviderSeriesMeta(globalSearchQuery, globalSearchSource, page);
-        results = sortProviderResults(meta.results);
-        setSearchResults(results);
-        setSearchHasMore(meta.hasNextPage);
+        try {
+          const meta = await api.searchProviderSeriesMeta(globalSearchQuery, globalSearchSource, page);
+          results = sortProviderResults(meta.results);
+          setSearchResults(results);
+          setSearchHasMore(meta.hasNextPage);
+          setSearchError(null);
+        } catch (error) {
+          const errorInfo = getProviderErrorInfo(error);
+          setSearchResults([]);
+          setSearchHasMore(false);
+          setSearchError(errorInfo.message);
+        }
       } else {
         results = await api.searchSeries(globalSearchQuery, globalSearchSource, apiFilters, page);
         setSearchResults(results);
@@ -1142,32 +1185,42 @@ const Home: React.FC<HomeProps> = ({
                           )}
                        </div>
                     </div>
+                  {showProviderHealth && (
+                    <ProviderHealthPanel
+                      health={scraperHealth}
+                      queue={scraperQueue}
+                      className="mt-4"
+                    />
+                  )}
                   {globalSearchSource === 'AllProviders' && providerStatusValues.length > 0 && (
-                      <div className="mt-4 flex flex-wrap gap-3">
-                        {providerStatusList.map((provider) => {
-                          const status = provider.status;
-                          const isPending = status === 'pending';
-                          const isFailed = status === 'failed';
-                          return (
-                            <span
-                              key={provider.id}
-                              className={`flex items-center gap-2.5 rounded-full px-4 py-2 text-xs sm:text-sm font-semibold border ${
-                                isFailed
-                                  ? 'bg-red-500/10 text-red-300 border-red-500/30'
-                                  : isPending
-                                    ? 'bg-white/5 text-gray-300 border-white/10'
-                                    : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                              }`}
-                            >
-                              {isPending ? (
-                                <span className="inline-flex h-4 w-4 animate-spin rounded-full border border-white/30 border-t-transparent" />
-                              ) : (
-                              <span className="text-xs font-bold leading-none">{isFailed ? 'X' : 'OK'}</span>
-                              )}
-                              <span className="whitespace-nowrap">{provider.label}</span>
-                            </span>
-                          );
-                        })}
+                      <div className="mt-4 space-y-3">
+                        <ProviderStatusPills items={providerStatusList} />
+                        {providerFailureSummary.length > 0 && (
+                          <div className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-xs sm:text-sm text-gray-300">
+                            <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-gray-400">
+                              Provider alerts
+                            </div>
+                            <div className="mt-2 space-y-1">
+                              {providerFailureSummary.map((provider) => (
+                                <div key={provider.id} className="flex items-start gap-2">
+                                  <span
+                                    className={`mt-1 h-2 w-2 rounded-full ${
+                                      provider.error?.tone === 'rate' || provider.error?.tone === 'busy'
+                                        ? 'bg-amber-400'
+                                        : provider.error?.tone === 'timeout'
+                                          ? 'bg-orange-400'
+                                          : 'bg-red-400'
+                                    }`}
+                                  />
+                                  <div>
+                                    <span className="font-semibold text-white">{provider.label}</span>
+                                    <span className="text-gray-400"> — {provider.error?.message}</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </>
@@ -1218,6 +1271,8 @@ const Home: React.FC<HomeProps> = ({
                                        ? 'All providers finished. Try another title or refine the search.'
                                        : 'Waiting for providers...'}
                                </p>
+                             ) : searchError && isProviderSource(globalSearchSource) ? (
+                               <p className="text-lg font-medium">{searchError}</p>
                              ) : (
                                <p className="text-lg font-medium">No results found.</p>
                              )}

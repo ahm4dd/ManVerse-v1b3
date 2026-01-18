@@ -5,6 +5,8 @@ import { anilistApi } from '../lib/anilist';
 import { history, type HistoryItem } from '../lib/history';
 import { ChevronLeft, StarIcon, ChevronDown, SearchIcon, LibraryIcon } from '../components/Icons';
 import SeriesCard from '../components/SeriesCard';
+import ProviderStatusPills from '../components/ProviderStatusPills';
+import ProviderHealthPanel from '../components/ProviderHealthPanel';
 import { useNotification } from '../lib/notifications';
 import { motion } from 'framer-motion';
 import {
@@ -19,6 +21,12 @@ import {
   allProviderOptions,
   providerShortLabel,
 } from '../lib/providers';
+import { useScraperStatus } from '../lib/useScraperStatus';
+import {
+  getProviderErrorInfo,
+  type ProviderErrorInfo,
+  type ProviderSearchStatus,
+} from '../lib/provider-status';
 
 interface DetailsProps {
   seriesId: string;
@@ -112,8 +120,6 @@ const parseAniListId = (input: string) => {
 
 type ReconcileChoice = 'higher' | 'provider' | 'anilist' | 'none';
 
-type ProviderSearchStatus = 'pending' | 'success' | 'failed';
-
 type ReconcileContext = {
   swapType: 'anilist' | 'provider';
   anilistId: string;
@@ -144,6 +150,9 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   const [providerSearchTotal, setProviderSearchTotal] = useState(0);
   const [providerSearchStatuses, setProviderSearchStatuses] = useState<
     Record<ProviderType, ProviderSearchStatus>
+  >({});
+  const [providerSearchErrors, setProviderSearchErrors] = useState<
+    Record<ProviderType, ProviderErrorInfo>
   >({});
   const [activeProviderSeries, setActiveProviderSeries] = useState<SeriesDetails | null>(null);
   const [selectedProvider, setSelectedProvider] = useState<ProviderType>(DEFAULT_PROVIDER);
@@ -176,6 +185,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   const [reconcileLoading, setReconcileLoading] = useState(false);
   const providerSearchTokenRef = useRef(0);
   const autoProviderSearchRef = useRef<string | null>(null);
+  const showProviderHealth = providerLoading || providerResults !== null || showProviderRemap;
+  const { health: scraperHealth, queue: scraperQueue } = useScraperStatus(showProviderHealth);
 
   // Chapter Search State
   const [chapterSearchQuery, setChapterSearchQuery] = useState('');
@@ -201,6 +212,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       setProviderSearchPending(0);
       setProviderSearchTotal(0);
       setProviderSearchStatuses({});
+      setProviderSearchErrors({});
       setManualQuery('');
       setManualProviderUrl('');
       setShowProviderMenu(false);
@@ -507,6 +519,9 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setProviderSearchPending(0);
     setProviderSearchTotal(0);
     setProviderSearchStatuses({});
+    setProviderSearchErrors({});
+    setProviderSearchErrors({});
+    setProviderSearchErrors({});
 
     try {
       const providerName = providerLabel(providerId);
@@ -549,7 +564,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     } catch (e) {
       if (!isStale()) {
         console.error(e);
-        notify("Failed to search provider.", 'error');
+        const errorInfo = getProviderErrorInfo(e);
+        notify(`${providerLabel(providerId)}: ${errorInfo.message}`, 'error');
       }
     } finally {
       if (!isStale()) {
@@ -699,7 +715,13 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   const fetchProviderResultsForQueries = async (
     providerId: ProviderType,
     queries: string[],
-  ): Promise<{ results: Series[]; usedCache: boolean; refreshing: boolean; failed: boolean }> => {
+  ): Promise<{
+    results: Series[];
+    usedCache: boolean;
+    refreshing: boolean;
+    failed: boolean;
+    errorInfo?: ProviderErrorInfo;
+  }> => {
     const uniqueQueries = Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean)));
     const searchTerms = uniqueQueries.slice(0, 3);
     if (searchTerms.length === 0) {
@@ -729,6 +751,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
 
     let usedCache = merged.size > 0;
     let refreshing = cachedEntries.some((entry) => entry.cache?.stale);
+    let errorInfo: ProviderErrorInfo | undefined;
 
     const queriesToFetch = cachedEntries
       .filter((entry) => !entry.cache || entry.cache.stale)
@@ -742,14 +765,17 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
           try {
             const results = await api.refreshProviderSearch(query, providerId);
             return { results, failed: false };
-          } catch {
-            return { results: [] as Series[], failed: true };
+          } catch (error) {
+            return { results: [] as Series[], failed: true, error };
           }
         }),
       );
-      resultsByQuery.forEach(({ results, failed }) => {
+      resultsByQuery.forEach(({ results, failed, error }) => {
         if (failed) {
           refreshFailures += 1;
+          if (!errorInfo && error) {
+            errorInfo = getProviderErrorInfo(error);
+          }
         } else {
           refreshSuccesses += 1;
         }
@@ -767,7 +793,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     }
 
     const failed = refreshFailures > 0 && refreshSuccesses === 0 && !usedCache;
-    return { results: ranked, usedCache, refreshing, failed };
+    return { results: ranked, usedCache, refreshing, failed, errorInfo };
   };
 
   const searchAllProviders = async (queries: string[]) => {
@@ -795,10 +821,12 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setProviderSearchTotal(totalProviders);
     setProviderSearchPending(totalProviders);
     setProviderSearchStatuses(initialStatuses);
+    setProviderSearchErrors({});
     if (totalProviders === 0) {
       setProviderLoading(false);
       setProviderSearchPending(0);
       setProviderSearchStatuses({});
+      setProviderSearchErrors({});
       return;
     }
 
@@ -822,7 +850,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
 
     await Promise.allSettled(
       providers.map(async (providerId) => {
-        const { results, usedCache, failed } = await fetchProviderResultsForQueries(
+        const { results, usedCache, failed, errorInfo } = await fetchProviderResultsForQueries(
           providerId,
           queries,
         );
@@ -836,6 +864,18 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
           ...prev,
           [providerId]: nextStatus,
         }));
+        if (failed && errorInfo) {
+          setProviderSearchErrors((prev) => ({
+            ...prev,
+            [providerId]: errorInfo,
+          }));
+        } else {
+          setProviderSearchErrors((prev) => {
+            if (!prev[providerId]) return prev;
+            const { [providerId]: _, ...rest } = prev;
+            return rest;
+          });
+        }
         results.forEach((series) => {
           mergedResults.set(`${providerId}:${series.id}`, series);
         });
@@ -945,16 +985,23 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
         .filter((entry) => !entry.cache || entry.cache.stale)
         .map((entry) => entry.term);
 
+      let errorInfo: ProviderErrorInfo | undefined;
       const resultsByQuery = await Promise.all(
         queriesToFetch.map(async (query) => {
           try {
             const results = await api.refreshProviderSearch(query, providerId);
-            return { query, results };
-          } catch {
-            return { query, results: [] as Series[] };
+            return { query, results, failed: false };
+          } catch (error) {
+            return { query, results: [] as Series[], failed: true, error };
           }
         }),
       );
+
+      resultsByQuery.forEach((entry) => {
+        if (entry.failed && entry.error && !errorInfo) {
+          errorInfo = getProviderErrorInfo(entry.error);
+        }
+      });
 
       if (isStale()) return;
       const merged = new Map<string, { series: Series; score: number }>();
@@ -985,7 +1032,11 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       if (ranked.length === 0) {
         if (!isStale()) {
           setProviderResults([]);
-          notify(`No matches found on ${providerLabel(providerId)}.`, 'warning');
+          if (errorInfo) {
+            notify(`${providerLabel(providerId)}: ${errorInfo.message}`, 'error');
+          } else {
+            notify(`No matches found on ${providerLabel(providerId)}.`, 'warning');
+          }
         }
         return;
       }
@@ -997,7 +1048,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     } catch (e) {
       if (!isStale()) {
         console.error(e);
-        notify('Failed to search provider.', 'error');
+        const errorInfo = getProviderErrorInfo(e);
+        notify(`${providerLabel(providerId)}: ${errorInfo.message}`, 'error');
       }
     } finally {
       if (!isStale()) {
@@ -1939,13 +1991,19 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
         id: providerId,
         label: providerShortLabel(providerId),
         status: providerSearchStatuses[providerId] ?? 'pending',
+        error: providerSearchErrors[providerId],
       }));
-  }, [providerSearchStatuses]);
+  }, [providerSearchErrors, providerSearchStatuses]);
   const providerStatusValues = Object.values(providerSearchStatuses);
   const providerSearchAllDone =
     providerStatusValues.length > 0 && providerStatusValues.every((status) => status !== 'pending');
   const providerSearchAllFailed =
     providerStatusValues.length > 0 && providerStatusValues.every((status) => status === 'failed');
+  const providerFailureSummary = useMemo(
+    () =>
+      providerStatusList.filter((provider) => provider.status === 'failed' && provider.error),
+    [providerStatusList],
+  );
 
   if (loading || !data) {
     return (
@@ -2501,32 +2559,42 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                       ? 'Search for the correct provider series to replace the current mapping.'
                       : 'We found multiple matches. Please select the correct one to load chapters.'}
                   </p>
+                  {showProviderHealth && (
+                    <ProviderHealthPanel
+                      health={scraperHealth}
+                      queue={scraperQueue}
+                      className="mb-6"
+                    />
+                  )}
                   {providerSearchScope === 'all' && providerStatusValues.length > 0 && (
-                    <div className="mb-6 flex flex-wrap gap-3">
-                      {providerStatusList.map((provider) => {
-                        const status = provider.status;
-                        const isPending = status === 'pending';
-                        const isFailed = status === 'failed';
-                        return (
-                          <span
-                            key={provider.id}
-                            className={`flex items-center gap-2.5 rounded-full px-4 py-2 text-xs sm:text-sm font-semibold border ${
-                              isFailed
-                                ? 'bg-red-500/10 text-red-300 border-red-500/30'
-                                : isPending
-                                  ? 'bg-white/5 text-gray-300 border-white/10'
-                                  : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                            }`}
-                          >
-                            {isPending ? (
-                              <span className="inline-flex h-4 w-4 animate-spin rounded-full border border-white/30 border-t-transparent" />
-                            ) : (
-                              <span className="text-xs font-bold leading-none">{isFailed ? 'X' : 'OK'}</span>
-                            )}
-                            <span className="whitespace-nowrap">{provider.label}</span>
-                          </span>
-                        );
-                      })}
+                    <div className="mb-6 space-y-3">
+                      <ProviderStatusPills items={providerStatusList} />
+                      {providerFailureSummary.length > 0 && (
+                        <div className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-xs sm:text-sm text-gray-300">
+                          <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-gray-400">
+                            Provider alerts
+                          </div>
+                          <div className="mt-2 space-y-1">
+                            {providerFailureSummary.map((provider) => (
+                              <div key={provider.id} className="flex items-start gap-2">
+                                <span
+                                  className={`mt-1 h-2 w-2 rounded-full ${
+                                    provider.error?.tone === 'rate' || provider.error?.tone === 'busy'
+                                      ? 'bg-amber-400'
+                                      : provider.error?.tone === 'timeout'
+                                        ? 'bg-orange-400'
+                                        : 'bg-red-400'
+                                  }`}
+                                />
+                                <div>
+                                  <span className="font-semibold text-white">{provider.label}</span>
+                                  <span className="text-gray-400"> — {provider.error?.message}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                   {providerLoading && (
