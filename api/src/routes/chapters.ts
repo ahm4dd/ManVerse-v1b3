@@ -22,6 +22,7 @@ const errorResponse = {
 const querySchema = z.object({
   provider: z.string().optional(),
   url: z.string().optional(),
+  refresh: z.coerce.boolean().optional(),
 });
 
 const imageSchema = z.object({
@@ -241,7 +242,7 @@ const chapterRoute = createRoute({
 });
 
 chapters.openapi(chapterRoute, (c) => {
-  const { provider, url } = c.req.valid('query');
+  const { provider, url, refresh } = c.req.valid('query');
   const providerId =
     provider && Object.values(Providers).includes(provider as (typeof Providers)[keyof typeof Providers])
       ? (provider as (typeof Providers)[keyof typeof Providers])
@@ -257,7 +258,7 @@ chapters.openapi(chapterRoute, (c) => {
   }
 
   return scraper
-    .getChapterImages(resolvedUrl, providerId, { signal })
+    .getChapterImages(resolvedUrl, providerId, { signal, refresh })
     .then((pages) => {
       recordScraperLog(c.get('requestId'), providerId, 'chapter', startedAt);
       return jsonSuccess(c, pages);

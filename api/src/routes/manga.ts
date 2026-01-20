@@ -47,11 +47,13 @@ const searchSchema = z.object({
   genre: z.string().optional(),
   country: z.string().optional(),
   sort: z.string().optional(),
+  refresh: z.coerce.boolean().optional(),
 });
 
 const providerDetailsSchema = z.object({
   provider: z.string().optional(),
   id: z.string().min(1),
+  refresh: z.coerce.boolean().optional(),
 });
 
 const providerMappingSchema = z.object({
@@ -62,6 +64,7 @@ const providerMappingSchema = z.object({
 const providerChaptersSchema = z.object({
   provider: z.string().optional(),
   providerId: z.string().optional(),
+  refresh: z.coerce.boolean().optional(),
 });
 
 const providerMapSchema = z.object({
@@ -358,7 +361,7 @@ const searchRoute = createRoute({
 });
 
 manga.openapi(searchRoute, (c) => {
-  const { query, page, source, format, status, genre, country, sort } = c.req.valid('query');
+  const { query, page, source, format, status, genre, country, sort, refresh } = c.req.valid('query');
   const signal = c.req.raw.signal;
   const providerSource = resolveProviderFromSource(source);
   const startedAt = Date.now();
@@ -369,7 +372,7 @@ manga.openapi(searchRoute, (c) => {
       status: normalizeStatus(status),
       genre: genre && genre !== 'All' ? genre : undefined,
       country: normalizeCountry(country),
-    }, page || 1, { signal })
+    }, page || 1, { signal, refresh })
     .then((results) => {
       if (providerSource) {
         recordScraperLog({
@@ -465,14 +468,14 @@ const providerDetailsRoute = createRoute({
 });
 
 manga.openapi(providerDetailsRoute, (c) => {
-  const { provider, id } = c.req.valid('query');
+  const { provider, id, refresh } = c.req.valid('query');
   const resolvedProvider = normalizeProvider(provider);
   const normalizedId = normalizeProviderId(resolvedProvider, id);
   const signal = c.req.raw.signal;
   const startedAt = Date.now();
 
   return scraper
-    .getSeriesDetails(normalizedId, resolvedProvider, { signal })
+    .getSeriesDetails(normalizedId, resolvedProvider, { signal, refresh })
     .then((details) => {
       recordScraperLog({
         requestId: c.get('requestId'),
@@ -583,7 +586,7 @@ const mangaChaptersRoute = createRoute({
 });
 
 manga.openapi(mangaChaptersRoute, (c) => {
-  const { provider, providerId } = c.req.valid('query');
+  const { provider, providerId, refresh } = c.req.valid('query');
   const { id } = c.req.valid('param');
   const resolvedProvider = normalizeProvider(provider);
   const signal = c.req.raw.signal;
@@ -608,6 +611,7 @@ manga.openapi(mangaChaptersRoute, (c) => {
   return scraper
     .getSeriesDetails(normalizeProviderId(resolvedProvider, resolvedProviderId), resolvedProvider, {
       signal,
+      refresh,
     })
     .then((details) => {
       recordScraperLog({

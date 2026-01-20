@@ -15,7 +15,7 @@ export class MangaService {
     source: MangaSource = 'anilist',
     filters?: { sort?: string[]; format?: string; status?: string; genre?: string; country?: string },
     page = 1,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; refresh?: boolean },
   ) {
     if (source === 'asura') {
       return this.scraper.search(query, page, Providers.AsuraScans, options);

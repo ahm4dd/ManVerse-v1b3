@@ -476,7 +476,7 @@ export const api = {
       return inFlight;
     }
     const request = apiRequest<ProviderSearchResult>(
-      `/api/manga/search?source=${encodeURIComponent(providerApiSource(provider))}&query=${encodeURIComponent(trimmed)}&page=${page}`,
+      `/api/manga/search?source=${encodeURIComponent(providerApiSource(provider))}&query=${encodeURIComponent(trimmed)}&page=${page}&refresh=true`,
     )
       .then((res) => {
         const results = res.results.map((item) => formatSeriesResult(item, provider));
@@ -580,7 +580,11 @@ export const api = {
     }
   },
 
-  getSeriesDetails: async (id: string, source: Source = 'AniList'): Promise<SeriesDetails> => {
+  getSeriesDetails: async (
+    id: string,
+    source: Source = 'AniList',
+    options?: { refresh?: boolean },
+  ): Promise<SeriesDetails> => {
     // If ID is numeric, it's likely AniList. If it contains slashes or is complex string, it's scraper.
     // However, we passed the source explicitly to be safe.
     
@@ -594,7 +598,7 @@ export const api = {
     const provider = source === 'AniList' ? Providers.AsuraScans : source;
     const cacheKey = providerDetailsCacheKey(provider, id);
     const cached = providerDetailsCache.get(cacheKey);
-    if (cached) {
+    if (!options?.refresh && cached) {
       if (cached.chapters?.length || source === 'AniList') {
         return cached;
       }
@@ -602,7 +606,9 @@ export const api = {
     }
 
     const details = await apiRequest<ProviderSeriesDetails>(
-      `/api/manga/provider?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}`,
+      `/api/manga/provider?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}${
+        options?.refresh ? '&refresh=true' : ''
+      }`,
     );
     const formatted = formatSeriesDetails(details, provider);
     providerDetailsCache.set(cacheKey, formatted);
@@ -613,10 +619,13 @@ export const api = {
   getChapterImages: async (
     chapterId: string,
     provider: ProviderType = Providers.AsuraScans,
+    options?: { refresh?: boolean },
   ): Promise<ChapterPage[]> => {
     // Chapters always come from the scraper
     const pages = await apiRequest<Array<{ page: number; img: string; headerForImage?: string }>>(
-      `/api/chapters/${encodeURIComponent(chapterId)}?provider=${encodeURIComponent(provider)}`,
+      `/api/chapters/${encodeURIComponent(chapterId)}?provider=${encodeURIComponent(provider)}${
+        options?.refresh ? '&refresh=true' : ''
+      }`,
     );
     return pages.map((page) => {
       const referer =

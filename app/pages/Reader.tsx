@@ -332,7 +332,7 @@ const Reader: React.FC<ReaderProps> = ({
   ]);
 
   // Initial Load and Resume Position
-  const loadChapter = useCallback(async () => {
+  const loadChapter = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setLoadError(null);
     setPages([]);
@@ -348,7 +348,9 @@ const Reader: React.FC<ReaderProps> = ({
       : Providers.AsuraScans;
 
     try {
-      const data = await api.getChapterImages(readerData.chapterId, provider);
+      const data = await api.getChapterImages(readerData.chapterId, provider, {
+        refresh: forceRefresh,
+      });
       setPages(data);
       setTotalPages(data.length);
 
@@ -1089,7 +1091,7 @@ const Reader: React.FC<ReaderProps> = ({
           </p>
           <div className="mt-6 flex flex-wrap justify-center gap-3">
             <button
-              onClick={() => void loadChapter()}
+              onClick={() => void loadChapter(true)}
               className="px-5 py-2.5 rounded-xl bg-primary text-onPrimary font-semibold text-sm"
             >
               Retry
