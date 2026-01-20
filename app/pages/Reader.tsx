@@ -9,9 +9,10 @@ import { ChapterPage, Chapter } from "../types";
 import { api } from "../lib/api";
 import { anilistApi } from "../lib/anilist";
 import { history } from "../lib/history";
-import { Providers, type Source, isProviderSource } from "../lib/providers";
+import { Providers, type Source, isProviderSource, providerLabel } from "../lib/providers";
 import { desktopApi } from "../lib/desktop";
 import { useMediaQuery } from "../lib/useMediaQuery";
+import { getProviderErrorInfo, type ProviderErrorInfo } from "../lib/provider-status";
 import {
   ChevronLeft,
   ChevronRight,
@@ -63,6 +64,7 @@ const Reader: React.FC<ReaderProps> = ({
 }) => {
   const [pages, setPages] = useState<ChapterPage[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<ProviderErrorInfo | null>(null);
   const [chapterList, setChapterList] = useState<Chapter[]>(
     readerData.chapters ?? []
   );
@@ -316,46 +318,54 @@ const Reader: React.FC<ReaderProps> = ({
   ]);
 
   // Initial Load and Resume Position
-  useEffect(() => {
-    const load = async () => {
-      setLoading(true);
-      setPages([]);
-      setCurrentPage(1);
-      setTrackStatus("idle");
-      setControlsVisible(true);
-      setChapterListAnchor(null);
-      setShowSettings(false);
-      shouldScrollRef.current = null;
+  const loadChapter = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    setPages([]);
+    setCurrentPage(1);
+    setTrackStatus("idle");
+    setControlsVisible(true);
+    setChapterListAnchor(null);
+    setShowSettings(false);
+    shouldScrollRef.current = null;
 
-      try {
-        const providerSource = readerData.source ?? resolvedSource ?? 'AniList';
-        const provider = isProviderSource(providerSource)
-          ? providerSource
-          : Providers.AsuraScans;
-        const data = await api.getChapterImages(readerData.chapterId, provider);
-        setPages(data);
-        setTotalPages(data.length);
+    const providerSource = readerData.source ?? resolvedSource ?? 'AniList';
+    const provider = isProviderSource(providerSource)
+      ? providerSource
+      : Providers.AsuraScans;
 
-        // Check history for saved page
-        const savedPage = history.getPage(historyKey, readerData.chapterId);
-        if (savedPage > 1 && savedPage <= data.length) {
-          setCurrentPage(savedPage);
-          shouldScrollRef.current = savedPage;
-        } else {
-          shouldScrollRef.current = 1;
-        }
+    try {
+      const data = await api.getChapterImages(readerData.chapterId, provider);
+      setPages(data);
+      setTotalPages(data.length);
 
-        // Initialize read chapters set
-        const readIds = new Set(history.getReadChapters(historyMatch));
-        setReadChapters(readIds);
-      } catch (e) {
-        console.error(e);
-      } finally {
-        setLoading(false);
+      // Check history for saved page
+      const savedPage = history.getPage(historyKey, readerData.chapterId);
+      if (savedPage > 1 && savedPage <= data.length) {
+        setCurrentPage(savedPage);
+        shouldScrollRef.current = savedPage;
+      } else {
+        shouldScrollRef.current = 1;
       }
-    };
-    load();
-  }, [readerData.chapterId, historyKey, readerData.source, resolvedSource]);
+
+      // Initialize read chapters set
+      const readIds = new Set(history.getReadChapters(historyMatch));
+      setReadChapters(readIds);
+    } catch (e) {
+      console.error(e);
+      const errorInfo = getProviderErrorInfo(e);
+      setLoadError({
+        ...errorInfo,
+        message: `${providerLabel(provider)}: ${errorInfo.message}`,
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [historyKey, readerData.chapterId, readerData.source, resolvedSource]);
+
+  useEffect(() => {
+    void loadChapter();
+  }, [loadChapter]);
 
   // Handle Scroll Restoration
   useEffect(() => {
@@ -1010,6 +1020,39 @@ const Reader: React.FC<ReaderProps> = ({
     return (
       <div className="min-h-[100dvh] min-h-app bg-background flex items-center justify-center">
         <div className="text-primary animate-pulse">Loading Chapter...</div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-[100dvh] min-h-app bg-background flex items-center justify-center px-6">
+        <div className="max-w-xl w-full rounded-2xl border border-white/10 bg-surfaceHighlight/30 p-6 text-center">
+          <div className="text-sm font-semibold uppercase tracking-[0.3em] text-gray-400">
+            Chapter load failed
+          </div>
+          <div className="mt-3 text-xl font-bold text-white">
+            {loadError.label}
+          </div>
+          <p className="mt-3 text-sm text-gray-300">{loadError.message}</p>
+          <p className="mt-2 text-xs text-gray-500">
+            If the provider is busy or blocked, wait a moment and try again.
+          </p>
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            <button
+              onClick={() => void loadChapter()}
+              className="px-5 py-2.5 rounded-xl bg-primary text-onPrimary font-semibold text-sm"
+            >
+              Retry
+            </button>
+            <button
+              onClick={onBack}
+              className="px-5 py-2.5 rounded-xl bg-white/5 text-white font-semibold text-sm border border-white/10 hover:bg-white/10"
+            >
+              Back
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
