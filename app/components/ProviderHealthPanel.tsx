@@ -43,7 +43,12 @@ const statusLabels: Record<ProviderHealthStatus, string> = {
   unknown: 'Unknown',
 };
 
-const isRecent = (timestamp?: string, minutes = 20) => {
+const RECENT_ERROR_MINUTES = 12;
+const DEGRADED_FAILURE_RATE = 0.35;
+const MIN_SAMPLES = 4;
+const SLOW_AVG_MS = 6000;
+
+const isRecent = (timestamp?: string, minutes = RECENT_ERROR_MINUTES) => {
   if (!timestamp) return false;
   const parsed = Date.parse(timestamp);
   if (Number.isNaN(parsed)) return false;
@@ -82,7 +87,8 @@ const ProviderHealthPanel: React.FC<ProviderHealthPanelProps> = ({
         : null;
 
       const failureRate = total > 0 ? failed / total : 0;
-      const highFailureRate = total >= 3 && failureRate >= 0.4;
+      const highFailureRate = total >= MIN_SAMPLES && failureRate >= DEGRADED_FAILURE_RATE;
+      const slowResponses = total >= MIN_SAMPLES && avgDuration >= SLOW_AVG_MS;
 
       const providerBusy =
         queueEnabled &&
@@ -90,7 +96,7 @@ const ProviderHealthPanel: React.FC<ProviderHealthPanelProps> = ({
         (queueEntry.active >= queueEntry.limit || queueEntry.queued > 0);
 
       let status: ProviderHealthStatus = 'unknown';
-      let detail = 'No recent activity.';
+      let detail = 'Collecting data.';
 
       if (recentError && errorInfo?.tone === 'blocked') {
         status = 'blocked';
@@ -98,15 +104,23 @@ const ProviderHealthPanel: React.FC<ProviderHealthPanelProps> = ({
       } else if (recentError && errorInfo?.tone === 'rate') {
         status = 'rate_limited';
         detail = 'Requests are being throttled.';
-      } else if (recentError || highFailureRate) {
+      } else if (recentError) {
         status = 'degraded';
-        detail = recentError ? 'Recent errors detected.' : `Errors ${failed}/${total}.`;
+        detail = errorInfo?.tone === 'timeout' ? 'Recent timeouts detected.' : 'Recent errors detected.';
+      } else if (highFailureRate) {
+        status = 'degraded';
+        detail = `Errors ${failed}/${total}.`;
+      } else if (slowResponses) {
+        status = 'degraded';
+        detail = `Slow responses (~${Math.round(avgDuration)}ms).`;
       } else if (providerBusy) {
         status = 'busy';
         detail = `Queue: ${queueEntry?.active ?? 0} active, ${queueEntry?.queued ?? 0} waiting.`;
       } else if (total > 0) {
         status = 'stable';
-        detail = avgDuration ? `Avg ${Math.round(avgDuration)}ms.` : 'Healthy.';
+        detail = avgDuration
+          ? `${Math.max(total - failed, 0)}/${total} OK · Avg ${Math.round(avgDuration)}ms.`
+          : `${Math.max(total - failed, 0)}/${total} OK.`;
       }
 
       return {
