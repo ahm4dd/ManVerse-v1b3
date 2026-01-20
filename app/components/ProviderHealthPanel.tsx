@@ -1,15 +1,7 @@
 import React, { useMemo } from 'react';
 import { allProviderOptions, type ProviderType } from '../lib/providers';
 import type { ScraperLogHealth, ScraperQueueSnapshot } from '../types';
-import { getProviderErrorInfo } from '../lib/provider-status';
-
-type ProviderHealthStatus =
-  | 'stable'
-  | 'busy'
-  | 'degraded'
-  | 'blocked'
-  | 'rate_limited'
-  | 'unknown';
+import { deriveProviderHealth, type ProviderHealthStatus } from '../lib/provider-health';
 
 type ProviderHealthItem = {
   provider: ProviderType;
@@ -43,18 +35,6 @@ const statusLabels: Record<ProviderHealthStatus, string> = {
   unknown: 'Unknown',
 };
 
-const RECENT_ERROR_MINUTES = 12;
-const DEGRADED_FAILURE_RATE = 0.35;
-const MIN_SAMPLES = 4;
-const SLOW_AVG_MS = 6000;
-
-const isRecent = (timestamp?: string, minutes = RECENT_ERROR_MINUTES) => {
-  if (!timestamp) return false;
-  const parsed = Date.parse(timestamp);
-  if (Number.isNaN(parsed)) return false;
-  return Date.now() - parsed < minutes * 60 * 1000;
-};
-
 const ProviderHealthPanel: React.FC<ProviderHealthPanelProps> = ({
   health,
   queue,
@@ -62,72 +42,13 @@ const ProviderHealthPanel: React.FC<ProviderHealthPanelProps> = ({
   showTagline = true,
 }) => {
   const items = useMemo<ProviderHealthItem[]>(() => {
-    const healthMap = new Map<ProviderType, ScraperLogHealth['providers'][number]>();
-    health?.providers.forEach((provider) => {
-      healthMap.set(provider.provider, provider);
-    });
-
-    const queueMap = new Map<ProviderType, ScraperQueueSnapshot['status']['providers'][number]>();
-    queue?.status.providers.forEach((provider) => {
-      queueMap.set(provider.provider, provider);
-    });
-
-    const queueEnabled = queue?.limits.enabled ?? false;
-
     return allProviderOptions.map((provider) => {
-      const entry = healthMap.get(provider.id);
-      const queueEntry = queueMap.get(provider.id);
-      const total = entry?.total ?? 0;
-      const failed = entry?.failed ?? 0;
-      const avgDuration = entry?.avgDurationMs ?? 0;
-      const lastError = entry?.lastError;
-      const recentError = isRecent(lastError?.at);
-      const errorInfo = lastError
-        ? getProviderErrorInfo({ message: lastError.message, code: lastError.code })
-        : null;
-
-      const failureRate = total > 0 ? failed / total : 0;
-      const highFailureRate = total >= MIN_SAMPLES && failureRate >= DEGRADED_FAILURE_RATE;
-      const slowResponses = total >= MIN_SAMPLES && avgDuration >= SLOW_AVG_MS;
-
-      const providerBusy =
-        queueEnabled &&
-        queueEntry &&
-        (queueEntry.active >= queueEntry.limit || queueEntry.queued > 0);
-
-      let status: ProviderHealthStatus = 'unknown';
-      let detail = 'Collecting data.';
-
-      if (recentError && errorInfo?.tone === 'blocked') {
-        status = 'blocked';
-        detail = 'Access blocked recently.';
-      } else if (recentError && errorInfo?.tone === 'rate') {
-        status = 'rate_limited';
-        detail = 'Requests are being throttled.';
-      } else if (recentError) {
-        status = 'degraded';
-        detail = errorInfo?.tone === 'timeout' ? 'Recent timeouts detected.' : 'Recent errors detected.';
-      } else if (highFailureRate) {
-        status = 'degraded';
-        detail = `Errors ${failed}/${total}.`;
-      } else if (slowResponses) {
-        status = 'degraded';
-        detail = `Slow responses (~${Math.round(avgDuration)}ms).`;
-      } else if (providerBusy) {
-        status = 'busy';
-        detail = `Queue: ${queueEntry?.active ?? 0} active, ${queueEntry?.queued ?? 0} waiting.`;
-      } else if (total > 0) {
-        status = 'stable';
-        detail = avgDuration
-          ? `${Math.max(total - failed, 0)}/${total} OK · Avg ${Math.round(avgDuration)}ms.`
-          : `${Math.max(total - failed, 0)}/${total} OK.`;
-      }
-
+      const summary = deriveProviderHealth(provider.id, health, queue);
       return {
         provider: provider.id,
         label: provider.label,
-        status,
-        detail,
+        status: summary.status,
+        detail: summary.detail,
       };
     });
   }, [health, queue]);

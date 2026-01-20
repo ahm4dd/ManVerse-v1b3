@@ -13,6 +13,8 @@ import { Providers, type Source, isProviderSource, providerLabel } from "../lib/
 import { desktopApi } from "../lib/desktop";
 import { useMediaQuery } from "../lib/useMediaQuery";
 import { getProviderErrorInfo, type ProviderErrorInfo } from "../lib/provider-status";
+import { useScraperStatus } from "../lib/useScraperStatus";
+import { deriveProviderHealth } from "../lib/provider-health";
 import {
   ChevronLeft,
   ChevronRight,
@@ -97,6 +99,18 @@ const Reader: React.FC<ReaderProps> = ({
   const isPhoneLayout = useMediaQuery("(max-width: 768px)");
   const isMobileReader = isPhoneLayout && !isDesktop;
   const showChapterList = chapterListAnchor !== null;
+  const providerSource = readerData.source ?? resolvedSource ?? "AniList";
+  const activeProvider = isProviderSource(providerSource)
+    ? providerSource
+    : null;
+  const { health: scraperHealth, queue: scraperQueue } = useScraperStatus(Boolean(activeProvider));
+  const providerHealth = useMemo(
+    () =>
+      activeProvider
+        ? deriveProviderHealth(activeProvider, scraperHealth, scraperQueue)
+        : null,
+    [activeProvider, scraperHealth, scraperQueue],
+  );
 
   // Settings (Persisted)
   const [maxWidth, setMaxWidth] = useState<"100%" | "75%" | "50%">(() => {
@@ -329,9 +343,8 @@ const Reader: React.FC<ReaderProps> = ({
     setShowSettings(false);
     shouldScrollRef.current = null;
 
-    const providerSource = readerData.source ?? resolvedSource ?? 'AniList';
-    const provider = isProviderSource(providerSource)
-      ? providerSource
+    const provider = activeProvider
+      ? activeProvider
       : Providers.AsuraScans;
 
     try {
@@ -361,7 +374,7 @@ const Reader: React.FC<ReaderProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [historyKey, readerData.chapterId, readerData.source, resolvedSource]);
+  }, [activeProvider, historyKey, readerData.chapterId, readerData.source, resolvedSource]);
 
   useEffect(() => {
     void loadChapter();
@@ -875,6 +888,31 @@ const Reader: React.FC<ReaderProps> = ({
       : undefined;
     const popupOffset = isTop ? -10 : 10;
     const popupPosition = isTop ? "top-full mt-4" : "bottom-full mb-4";
+    const showProviderBadge =
+      activeProvider &&
+      providerHealth &&
+      providerHealth.status !== "stable" &&
+      providerHealth.status !== "unknown";
+    const providerBadgeLabel = providerHealth
+      ? {
+          busy: "Busy",
+          degraded: "Degraded",
+          blocked: "Blocked",
+          rate_limited: "Rate limited",
+          stable: "Stable",
+          unknown: "Unknown",
+        }[providerHealth.status]
+      : null;
+    const providerBadgeTone = providerHealth
+      ? {
+          busy: "bg-amber-400",
+          degraded: "bg-orange-400",
+          blocked: "bg-red-400",
+          rate_limited: "bg-amber-400",
+          stable: "bg-emerald-400",
+          unknown: "bg-gray-500",
+        }[providerHealth.status]
+      : "bg-gray-500";
 
     return (
       <div
@@ -901,6 +939,17 @@ const Reader: React.FC<ReaderProps> = ({
                 ? `Current: Ch ${currentChapter.number} of ${chapterList.length}`
                 : "Current: --"}
             </div>
+            {showProviderBadge && activeProvider && providerBadgeLabel && (
+              <div
+                className="mb-2 flex items-center justify-center gap-2 text-[11px] text-gray-400"
+                title={providerHealth?.detail}
+              >
+                <span className={`h-2 w-2 rounded-full ${providerBadgeTone}`} />
+                <span className="text-gray-300">
+                  {providerLabel(activeProvider)} · {providerBadgeLabel}
+                </span>
+              </div>
+            )}
             <button
               onClick={() => toggleChapterList(placement)}
               className="w-full flex items-center justify-center gap-2 bg-surfaceHighlight hover:bg-white/10 border border-white/10 text-white font-medium py-3 px-4 rounded-xl transition-all active:scale-95"
