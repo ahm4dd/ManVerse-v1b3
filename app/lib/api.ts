@@ -77,6 +77,7 @@ const PROVIDER_SEARCH_CACHE_KEY = 'manverse_provider_search_cache_v1';
 const MAX_PROVIDER_CACHE = 20;
 const MAX_PROVIDER_SEARCH_CACHE = 40;
 const PROVIDER_SEARCH_TTL_MS = 10 * 60 * 1000;
+const PROVIDER_SEARCH_STALE_GRACE_MS = 2 * 60 * 1000;
 const providerDetailsCache = new Map<string, SeriesDetails>();
 const mappedProviderCache = new Map<string, SeriesDetails>();
 type ProviderSearchCacheEntry = {
@@ -417,6 +418,8 @@ function getCachedProviderSearch(key: string): Series[] | null {
     }
     return results;
   }
+  providerSearchCache.delete(key);
+  persistSearchCacheToSession();
   return null;
 }
 
@@ -426,6 +429,12 @@ function peekProviderSearchCache(query: string, provider: ProviderType, page = 1
   if (!entry) return null;
   if (entry.results.length === 0) {
     providerSearchCache.delete(cacheKey);
+    return null;
+  }
+  const now = Date.now();
+  if (entry.expiresAt <= now && now - entry.expiresAt > PROVIDER_SEARCH_STALE_GRACE_MS) {
+    providerSearchCache.delete(cacheKey);
+    persistSearchCacheToSession();
     return null;
   }
   const providerFromKey = providerFromCacheKey(cacheKey);
@@ -450,7 +459,11 @@ function getCachedProviderSearchMeta(key: string): ProviderSearchMeta | null {
     providerSearchCache.delete(key);
     return null;
   }
-  if (entry.expiresAt <= Date.now()) return null;
+  if (entry.expiresAt <= Date.now()) {
+    providerSearchCache.delete(key);
+    persistSearchCacheToSession();
+    return null;
+  }
   const provider = providerFromCacheKey(key);
   const results = applyProviderOverrides(entry.results, provider);
   if (results !== entry.results) {
@@ -687,8 +700,13 @@ export const api = {
       }`,
     );
     const formatted = formatSeriesDetails(details, provider);
-    providerDetailsCache.set(cacheKey, formatted);
-    persistCacheToSession(PROVIDER_CACHE_KEY, providerDetailsCache);
+    if (formatted.chapters.length > 0) {
+      providerDetailsCache.set(cacheKey, formatted);
+      persistCacheToSession(PROVIDER_CACHE_KEY, providerDetailsCache);
+    } else {
+      providerDetailsCache.delete(cacheKey);
+      persistCacheToSession(PROVIDER_CACHE_KEY, providerDetailsCache);
+    }
     return formatted;
   },
 
@@ -804,8 +822,13 @@ export const api = {
       `/api/manga/${anilistId}/chapters?provider=${encodeURIComponent(provider)}`,
     );
     const formatted = formatSeriesDetails(details, provider);
-    mappedProviderCache.set(cacheKey, formatted);
-    persistCacheToSession(MAPPED_CACHE_KEY, mappedProviderCache);
+    if (formatted.chapters.length > 0) {
+      mappedProviderCache.set(cacheKey, formatted);
+      persistCacheToSession(MAPPED_CACHE_KEY, mappedProviderCache);
+    } else {
+      mappedProviderCache.delete(cacheKey);
+      persistCacheToSession(MAPPED_CACHE_KEY, mappedProviderCache);
+    }
     return formatted;
   },
 

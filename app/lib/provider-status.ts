@@ -17,6 +17,7 @@ type NormalizedError = {
 const RATE_LIMIT_PATTERNS = [/rate limit/i, /too many/i, /429/];
 const BLOCK_PATTERNS = [/access block/i, /blocked/i, /forbidden/i, /captcha/i, /cloudflare/i];
 const TIMEOUT_PATTERNS = [/timeout/i, /timed out/i, /networkerror/i];
+const BUSY_PATTERNS = [/busy/i, /queue/i, /capacity/i, /concurrent/i];
 
 const toNormalizedError = (error: unknown): NormalizedError => {
   if (!error || typeof error !== 'object') {
@@ -53,6 +54,14 @@ export const getProviderErrorInfo = (error: unknown): ProviderErrorInfo => {
       label: 'Blocked',
       message: 'Provider blocked this request. Try again later.',
       tone: 'blocked',
+    };
+  }
+
+  if (status === 503 || matchesPattern(combined, BUSY_PATTERNS)) {
+    return {
+      label: 'Provider busy',
+      message: 'Provider is busy right now. Wait a moment and retry.',
+      tone: 'busy',
     };
   }
 

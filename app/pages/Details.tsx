@@ -516,11 +516,9 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setShowProviderMenu(false);
     setSelectedProvider(providerId);
     setProviderSearchScope('single');
-    setProviderSearchPending(0);
-    setProviderSearchTotal(0);
-    setProviderSearchStatuses({});
-    setProviderSearchErrors({});
-    setProviderSearchErrors({});
+    setProviderSearchPending(1);
+    setProviderSearchTotal(1);
+    setProviderSearchStatuses({ [providerId]: 'pending' });
     setProviderSearchErrors({});
 
     try {
@@ -541,6 +539,9 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
         setProviderResults(rankedCached);
         setProviderCacheHit(true);
         prefetchProviderDetails(providerId, rankedCached);
+        setProviderSearchStatuses({ [providerId]: 'success' });
+        setProviderSearchErrors({});
+        setProviderSearchPending(0);
         if (rankedCached.length === 0) {
           notify(`No matches found on ${providerName}.`, 'warning');
         }
@@ -557,6 +558,9 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       if (isStale()) return;
       const ranked = rankingTerms.length > 0 ? rankProviderResults(results, rankingTerms) : results;
       applyProviderResults(ranked);
+      setProviderSearchStatuses({ [providerId]: 'success' });
+      setProviderSearchErrors({});
+      setProviderSearchPending(0);
 
       if (ranked.length === 0) {
         notify(`No matches found on ${providerName}.`, 'warning');
@@ -566,6 +570,9 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
         console.error(e);
         const errorInfo = getProviderErrorInfo(e);
         notify(`${providerLabel(providerId)}: ${errorInfo.message}`, 'error');
+        setProviderSearchStatuses({ [providerId]: 'failed' });
+        setProviderSearchErrors({ [providerId]: errorInfo });
+        setProviderSearchPending(0);
       }
     } finally {
       if (!isStale()) {
@@ -1983,22 +1990,34 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setVisibleChapters(prev => prev + 100);
   };
 
+  const activeProviderIds = useMemo(() => {
+    if (providerSearchScope === 'all') {
+      return allProviderOptions
+        .map((provider) => provider.id)
+        .filter((providerId) => providerBaseUrl(providerId));
+    }
+    if (providerBaseUrl(selectedProvider)) {
+      return [selectedProvider];
+    }
+    return [];
+  }, [providerSearchScope, selectedProvider]);
   const providerStatusList = useMemo(() => {
-    return allProviderOptions
-      .map((provider) => provider.id)
-      .filter((providerId) => providerBaseUrl(providerId))
-      .map((providerId) => ({
-        id: providerId,
-        label: providerShortLabel(providerId),
-        status: providerSearchStatuses[providerId] ?? 'pending',
-        error: providerSearchErrors[providerId],
-      }));
-  }, [providerSearchErrors, providerSearchStatuses]);
-  const providerStatusValues = Object.values(providerSearchStatuses);
+    return activeProviderIds.map((providerId) => ({
+      id: providerId,
+      label: providerShortLabel(providerId),
+      status: providerSearchStatuses[providerId] ?? 'pending',
+      error: providerSearchErrors[providerId],
+    }));
+  }, [activeProviderIds, providerSearchErrors, providerSearchStatuses]);
+  const providerStatusValues = providerStatusList.map((provider) => provider.status);
   const providerSearchAllDone =
-    providerStatusValues.length > 0 && providerStatusValues.every((status) => status !== 'pending');
+    providerSearchScope === 'all' &&
+    providerStatusValues.length > 0 &&
+    providerStatusValues.every((status) => status !== 'pending');
   const providerSearchAllFailed =
-    providerStatusValues.length > 0 && providerStatusValues.every((status) => status === 'failed');
+    providerSearchScope === 'all' &&
+    providerStatusValues.length > 0 &&
+    providerStatusValues.every((status) => status === 'failed');
   const providerFailureSummary = useMemo(
     () =>
       providerStatusList.filter((provider) => provider.status === 'failed' && provider.error),
@@ -2566,7 +2585,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                       className="mb-6"
                     />
                   )}
-                  {providerSearchScope === 'all' && providerStatusValues.length > 0 && (
+                  {providerStatusValues.length > 0 && (
                     <div className="mb-6 space-y-3">
                       <ProviderStatusPills items={providerStatusList} />
                       {providerFailureSummary.length > 0 && (

@@ -88,6 +88,17 @@ export class ScraperCache {
     }
   }
 
+  delete(key: string): void {
+    const filePath = this.getKeyPath(key);
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch {
+      // Ignore deletion failures.
+    }
+  }
+
   clear(): number {
     let removed = 0;
     try {

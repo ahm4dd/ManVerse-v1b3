@@ -85,6 +85,28 @@ export class ScraperService {
     return cache;
   }
 
+  private static isValidSearchResult(result: SearchResult): boolean {
+    if (!result?.results?.length) return false;
+    return result.results.some((entry) => Boolean(entry.id && entry.title && entry.image));
+  }
+
+  private static isValidDetails(result: Manhwa): boolean {
+    return Boolean(result?.title && result?.chapters?.length);
+  }
+
+  private static shouldCacheChapter(provider: Provider, result: ManhwaChapter): boolean {
+    if (!result?.length) return false;
+    const urls = result
+      .map((page) => page.img)
+      .filter((src) => typeof src === 'string' && /^https?:\/\//i.test(src));
+    const unique = new Set(urls.map((src) => src.trim()).filter(Boolean));
+    if (unique.size === 0) return false;
+    if (provider === Providers.MangaFire && unique.size < 2) {
+      return false;
+    }
+    return true;
+  }
+
   static clearCache(options?: {
     provider?: Provider;
     operation?: 'search' | 'details' | 'chapter';
@@ -318,19 +340,22 @@ export class ScraperService {
     const diskCache = ScraperService.getDiskCache(provider, 'search');
     if (!options?.refresh) {
       const memoryCached = ScraperService.cache.get<SearchResult>(cacheKey);
+      if (memoryCached && ScraperService.isValidSearchResult(memoryCached)) {
+        return memoryCached;
+      }
       if (memoryCached) {
-        if (memoryCached.results.length > 0) {
-          return memoryCached;
-        }
         ScraperService.cache.delete(cacheKey);
       }
     }
     if (!options?.refresh) {
       const diskCached = diskCache.get<SearchResult>(cacheKey);
       const hasResults = diskCached?.results?.length;
-      if (diskCached && hasResults) {
+      if (diskCached && hasResults && ScraperService.isValidSearchResult(diskCached)) {
         await ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.search, async () => diskCached);
         return diskCached;
+      }
+      if (diskCached && !ScraperService.isValidSearchResult(diskCached)) {
+        diskCache.delete(cacheKey);
       }
     }
     return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.search, async () => {
@@ -345,8 +370,11 @@ export class ScraperService {
           ),
         options?.signal,
       );
-      if (result.results.length > 0) {
+      const shouldCache = ScraperService.isValidSearchResult(result);
+      if (shouldCache) {
         diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.search);
+      } else {
+        ScraperService.cache.delete(cacheKey);
       }
       return result;
     });
@@ -361,16 +389,19 @@ export class ScraperService {
     const diskCache = ScraperService.getDiskCache(provider, 'details');
     if (!options?.refresh) {
       const memoryCached = ScraperService.cache.get<Manhwa>(cacheKey);
-      if (memoryCached?.chapters?.length) {
+      if (memoryCached && ScraperService.isValidDetails(memoryCached)) {
         return memoryCached;
       }
       if (memoryCached) {
         ScraperService.cache.delete(cacheKey);
       }
       const diskCached = diskCache.get<Manhwa>(cacheKey);
-      if (diskCached?.chapters?.length) {
+      if (diskCached && ScraperService.isValidDetails(diskCached)) {
         await ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.details, async () => diskCached);
         return diskCached;
+      }
+      if (diskCached && !ScraperService.isValidDetails(diskCached)) {
+        diskCache.delete(cacheKey);
       }
     }
     return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.details, async () => {
@@ -385,8 +416,11 @@ export class ScraperService {
           ),
         options?.signal,
       );
-      if (result.chapters?.length) {
+      const shouldCache = ScraperService.isValidDetails(result);
+      if (shouldCache) {
         diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.details);
+      } else {
+        ScraperService.cache.delete(cacheKey);
       }
       return result;
     });
@@ -401,9 +435,12 @@ export class ScraperService {
     const diskCache = ScraperService.getDiskCache(provider, 'chapter');
     if (!options?.refresh) {
       const diskCached = diskCache.get<ManhwaChapter>(cacheKey);
-      if (diskCached) {
+      if (diskCached && ScraperService.shouldCacheChapter(provider, diskCached)) {
         await ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.chapter, async () => diskCached);
         return diskCached;
+      }
+      if (diskCached && !ScraperService.shouldCacheChapter(provider, diskCached)) {
+        diskCache.delete(cacheKey);
       }
     }
     return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.chapter, async () => {
@@ -421,7 +458,11 @@ export class ScraperService {
       if (!result.length) {
         throw new Error('No chapter images found');
       }
-      diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.chapter);
+      if (ScraperService.shouldCacheChapter(provider, result)) {
+        diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.chapter);
+      } else {
+        ScraperService.cache.delete(cacheKey);
+      }
       return result;
     });
   }

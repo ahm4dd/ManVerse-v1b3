@@ -145,22 +145,34 @@ const Home: React.FC<HomeProps> = ({
       s: globalSearchSource,
     });
   }, [globalSearchQuery, globalFilters, globalSearchSource]);
+  const activeProviderIds = useMemo(() => {
+    if (globalSearchSource === 'AllProviders') {
+      return allProviderOptions
+        .map((provider) => provider.id)
+        .filter((providerId) => providerBaseUrl(providerId));
+    }
+    if (isProviderSource(globalSearchSource) && providerBaseUrl(globalSearchSource)) {
+      return [globalSearchSource];
+    }
+    return [];
+  }, [globalSearchSource]);
   const providerStatusList = useMemo(() => {
-    return allProviderOptions
-      .map((provider) => provider.id)
-      .filter((providerId) => providerBaseUrl(providerId))
-      .map((providerId) => ({
-        id: providerId,
-        label: providerShortLabel(providerId),
-        status: searchProviderStatuses[providerId] ?? 'pending',
-        error: searchProviderErrors[providerId],
-      }));
-  }, [searchProviderErrors, searchProviderStatuses]);
-  const providerStatusValues = Object.values(searchProviderStatuses);
+    return activeProviderIds.map((providerId) => ({
+      id: providerId,
+      label: providerShortLabel(providerId),
+      status: searchProviderStatuses[providerId] ?? 'pending',
+      error: searchProviderErrors[providerId],
+    }));
+  }, [activeProviderIds, searchProviderErrors, searchProviderStatuses]);
+  const providerStatusValues = providerStatusList.map((provider) => provider.status);
   const providerSearchAllDone =
-    providerStatusValues.length > 0 && providerStatusValues.every((status) => status !== 'pending');
+    globalSearchSource === 'AllProviders' &&
+    providerStatusValues.length > 0 &&
+    providerStatusValues.every((status) => status !== 'pending');
   const providerSearchAllFailed =
-    providerStatusValues.length > 0 && providerStatusValues.every((status) => status === 'failed');
+    globalSearchSource === 'AllProviders' &&
+    providerStatusValues.length > 0 &&
+    providerStatusValues.every((status) => status === 'failed');
   const providerFailureSummary = useMemo(
     () =>
       providerStatusList.filter((provider) => provider.status === 'failed' && provider.error),
@@ -660,6 +672,10 @@ const Home: React.FC<HomeProps> = ({
       setSearchError(null);
       return;
     }
+    if (!isProviderSearch) {
+      setSearchProviderStatuses({});
+      setSearchProviderErrors({});
+    }
     if (!append) setLoading(true);
     try {
       // Map UI Sort to API Sort
@@ -699,16 +715,21 @@ const Home: React.FC<HomeProps> = ({
       }
       if (isProviderSource(globalSearchSource)) {
         try {
+          setSearchProviderStatuses({ [globalSearchSource]: 'pending' });
+          setSearchProviderErrors({});
           const meta = await api.searchProviderSeriesMeta(globalSearchQuery, globalSearchSource, page);
           results = sortProviderResults(meta.results);
           setSearchResults(results);
           setSearchHasMore(meta.hasNextPage);
           setSearchError(null);
+          setSearchProviderStatuses({ [globalSearchSource]: 'success' });
         } catch (error) {
           const errorInfo = getProviderErrorInfo(error);
           setSearchResults([]);
           setSearchHasMore(false);
           setSearchError(errorInfo.message);
+          setSearchProviderStatuses({ [globalSearchSource]: 'failed' });
+          setSearchProviderErrors({ [globalSearchSource]: errorInfo });
         }
       } else {
         results = await api.searchSeries(globalSearchQuery, globalSearchSource, apiFilters, page);
@@ -1192,7 +1213,8 @@ const Home: React.FC<HomeProps> = ({
                       className="mt-4"
                     />
                   )}
-                  {globalSearchSource === 'AllProviders' && providerStatusValues.length > 0 && (
+                  {(globalSearchSource === 'AllProviders' || isProviderSource(globalSearchSource)) &&
+                    providerStatusValues.length > 0 && (
                       <div className="mt-4 space-y-3">
                         <ProviderStatusPills items={providerStatusList} />
                         {providerFailureSummary.length > 0 && (
