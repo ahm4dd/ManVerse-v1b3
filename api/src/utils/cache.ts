@@ -23,6 +23,22 @@ export class MemoryCache {
     this.store.delete(key);
   }
 
+  clearAll(): number {
+    const count = this.store.size;
+    this.store.clear();
+    return count;
+  }
+
+  clearMatching(predicate: (key: string) => boolean): number {
+    let removed = 0;
+    for (const key of this.store.keys()) {
+      if (!predicate(key)) continue;
+      this.store.delete(key);
+      removed += 1;
+    }
+    return removed;
+  }
+
   async getOrLoad<T>(
     key: string,
     ttlMs: number,

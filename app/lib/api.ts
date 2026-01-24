@@ -142,6 +142,82 @@ function persistSearchCacheToSession() {
   }
 }
 
+function clearProviderSearchCache(provider?: ProviderType): number {
+  let removed = 0;
+  if (!provider) {
+    removed = providerSearchCache.size;
+    providerSearchCache.clear();
+    providerSearchInFlight.clear();
+    providerSearchMetaInFlight.clear();
+    persistSearchCacheToSession();
+    return removed;
+  }
+  for (const key of providerSearchCache.keys()) {
+    if (!key.startsWith(`${provider}:`)) continue;
+    providerSearchCache.delete(key);
+    removed += 1;
+  }
+  for (const key of providerSearchInFlight.keys()) {
+    if (key.startsWith(`${provider}:`)) {
+      providerSearchInFlight.delete(key);
+    }
+  }
+  for (const key of providerSearchMetaInFlight.keys()) {
+    if (key.startsWith(`${provider}:`)) {
+      providerSearchMetaInFlight.delete(key);
+    }
+  }
+  persistSearchCacheToSession();
+  return removed;
+}
+
+function clearProviderDetailsCache(provider?: ProviderType): number {
+  let removed = 0;
+  if (!provider) {
+    removed = providerDetailsCache.size;
+    providerDetailsCache.clear();
+    persistCacheToSession(PROVIDER_CACHE_KEY, providerDetailsCache);
+    return removed;
+  }
+  for (const key of providerDetailsCache.keys()) {
+    if (!key.startsWith(`${provider}:`)) continue;
+    providerDetailsCache.delete(key);
+    removed += 1;
+  }
+  persistCacheToSession(PROVIDER_CACHE_KEY, providerDetailsCache);
+  return removed;
+}
+
+function clearMappedProviderCache(provider?: ProviderType): number {
+  let removed = 0;
+  if (!provider) {
+    removed = mappedProviderCache.size;
+    mappedProviderCache.clear();
+    persistCacheToSession(MAPPED_CACHE_KEY, mappedProviderCache);
+    return removed;
+  }
+  for (const key of mappedProviderCache.keys()) {
+    if (!key.startsWith(`${provider}:`)) continue;
+    mappedProviderCache.delete(key);
+    removed += 1;
+  }
+  persistCacheToSession(MAPPED_CACHE_KEY, mappedProviderCache);
+  return removed;
+}
+
+function clearLocalScraperCaches(options?: {
+  provider?: ProviderType;
+  operation?: 'search' | 'details' | 'chapter';
+}) {
+  if (!options?.operation || options.operation === 'search') {
+    clearProviderSearchCache(options?.provider);
+  }
+  if (!options?.operation || options.operation === 'details') {
+    clearProviderDetailsCache(options?.provider);
+    clearMappedProviderCache(options?.provider);
+  }
+}
+
 function initCache() {
   const provider = loadCacheFromSession(PROVIDER_CACHE_KEY);
   Object.entries(provider).forEach(([id, details]) => {
@@ -681,6 +757,25 @@ export const api = {
       skipAuth: true,
       body: JSON.stringify(payload),
     });
+  },
+
+  clearScraperCache: async (options?: {
+    provider?: ProviderType;
+    operation?: 'search' | 'details' | 'chapter';
+  }): Promise<{ cleared: boolean; memory: number; disk: number }> => {
+    const response = await apiRequest<{ cleared: boolean; memory: number; disk: number }>(
+      '/api/scraper/cache/clear',
+      {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify({
+          provider: options?.provider,
+          operation: options?.operation,
+        }),
+      },
+    );
+    clearLocalScraperCaches(options);
+    return response;
   },
 
   getProviderMappings: async (anilistId: string): Promise<ProviderMapping[]> => {

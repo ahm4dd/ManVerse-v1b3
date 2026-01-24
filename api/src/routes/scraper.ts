@@ -17,6 +17,7 @@ import {
   type ScraperQueueStatus,
 } from '../services/scraper-queue.ts';
 import { Providers } from '@manverse/core';
+import { ScraperService } from '../services/scraper-service.ts';
 
 const scraper = new OpenAPIHono<HonoEnv>({ defaultHook: openApiHook });
 
@@ -121,6 +122,13 @@ const queueSnapshotSchema: z.ZodType<ScraperQueueSnapshot> = z.object({
   limits: queueLimitsSchema,
   defaults: queueLimitsSchema,
   status: queueStatusSchema,
+});
+
+const cacheClearOperationSchema = z.enum(['search', 'details', 'chapter']);
+const cacheClearResponseSchema = z.object({
+  cleared: z.boolean(),
+  memory: z.number(),
+  disk: z.number(),
 });
 
 const healthRoute = createRoute({
@@ -307,6 +315,40 @@ scraper.openapi(queueUpdateRoute, (c) => {
   const payload = c.req.valid('json');
   scraperQueue.updateLimits(payload);
   return jsonSuccess(c, scraperQueue.snapshot());
+});
+
+const cacheClearRoute = createRoute({
+  method: 'post',
+  path: '/cache/clear',
+  tags: ['scraper'],
+  request: {
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({
+            provider: z.nativeEnum(Providers).optional(),
+            operation: cacheClearOperationSchema.optional(),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Scraper cache cleared',
+      content: {
+        'application/json': {
+          schema: cacheClearResponseSchema,
+        },
+      },
+    },
+  },
+});
+
+scraper.openapi(cacheClearRoute, (c) => {
+  const payload = c.req.valid('json');
+  const result = ScraperService.clearCache(payload);
+  return jsonSuccess(c, { cleared: true, ...result });
 });
 
 export default scraper;

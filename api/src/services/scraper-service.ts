@@ -68,8 +68,64 @@ export class ScraperService {
   private static browserInit: Promise<Browser> | null = null;
   private static scrapers = new Map<Provider, Scraper>();
   private static cache = new MemoryCache();
-  private static diskCache = new ScraperCache('api-scraper');
+  private static diskCaches = new Map<string, ScraperCache>();
   private static activePages = new Map<Page, { startedAt: number; provider: Provider }>();
+
+  private static getDiskCache(
+    provider: Provider,
+    operation: 'search' | 'details' | 'chapter',
+  ): ScraperCache {
+    const key = `${provider}:${operation}`;
+    const existing = ScraperService.diskCaches.get(key);
+    if (existing) return existing;
+    const cache = new ScraperCache(
+      ['api-scraper', provider, operation].join('/'),
+    );
+    ScraperService.diskCaches.set(key, cache);
+    return cache;
+  }
+
+  static clearCache(options?: {
+    provider?: Provider;
+    operation?: 'search' | 'details' | 'chapter';
+  }): { memory: number; disk: number } {
+    const provider = options?.provider;
+    const operation = options?.operation;
+    let memory = 0;
+    if (!provider && !operation) {
+      memory = ScraperService.cache.clearAll();
+    } else {
+      memory = ScraperService.cache.clearMatching((key) => {
+        if (!key.startsWith('provider:')) return false;
+        if (provider && !key.startsWith(`provider:${provider}:`)) return false;
+        if (operation && !key.includes(`:${operation}:`)) return false;
+        return true;
+      });
+    }
+
+    let disk = 0;
+    const providers = Object.values(Providers) as Provider[];
+    const operations: Array<'search' | 'details' | 'chapter'> = ['search', 'details', 'chapter'];
+
+    const clearFor = (targetProvider: Provider, targetOperation: typeof operations[number]) => {
+      const cache = ScraperService.getDiskCache(targetProvider, targetOperation);
+      disk += cache.clear();
+    };
+
+    if (provider && operation) {
+      clearFor(provider, operation);
+    } else if (provider) {
+      operations.forEach((op) => clearFor(provider, op));
+    } else if (operation) {
+      providers.forEach((prov) => clearFor(prov, operation));
+    } else {
+      const legacyCache = new ScraperCache('api-scraper');
+      disk += legacyCache.clear();
+      providers.forEach((prov) => operations.forEach((op) => clearFor(prov, op)));
+    }
+
+    return { memory, disk };
+  }
 
   private static async safeClosePage(page: Page): Promise<void> {
     if (page.isClosed()) return;
@@ -259,6 +315,7 @@ export class ScraperService {
   ): Promise<SearchResult> {
     const normalizedQuery = query.trim().toLowerCase();
     const cacheKey = `provider:${provider}:search:${normalizedQuery}:${page}`;
+    const diskCache = ScraperService.getDiskCache(provider, 'search');
     if (!options?.refresh) {
       const memoryCached = ScraperService.cache.get<SearchResult>(cacheKey);
       if (memoryCached) {
@@ -269,7 +326,7 @@ export class ScraperService {
       }
     }
     if (!options?.refresh) {
-      const diskCached = ScraperService.diskCache.get<SearchResult>(cacheKey);
+      const diskCached = diskCache.get<SearchResult>(cacheKey);
       const hasResults = diskCached?.results?.length;
       if (diskCached && hasResults) {
         await ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.search, async () => diskCached);
@@ -289,7 +346,7 @@ export class ScraperService {
         options?.signal,
       );
       if (result.results.length > 0) {
-        ScraperService.diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.search);
+        diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.search);
       }
       return result;
     });
@@ -301,6 +358,7 @@ export class ScraperService {
     options?: { refresh?: boolean; signal?: AbortSignal },
   ): Promise<Manhwa> {
     const cacheKey = `provider:${provider}:details:${id.trim()}`;
+    const diskCache = ScraperService.getDiskCache(provider, 'details');
     if (!options?.refresh) {
       const memoryCached = ScraperService.cache.get<Manhwa>(cacheKey);
       if (memoryCached?.chapters?.length) {
@@ -309,7 +367,7 @@ export class ScraperService {
       if (memoryCached) {
         ScraperService.cache.delete(cacheKey);
       }
-      const diskCached = ScraperService.diskCache.get<Manhwa>(cacheKey);
+      const diskCached = diskCache.get<Manhwa>(cacheKey);
       if (diskCached?.chapters?.length) {
         await ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.details, async () => diskCached);
         return diskCached;
@@ -328,7 +386,7 @@ export class ScraperService {
         options?.signal,
       );
       if (result.chapters?.length) {
-        ScraperService.diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.details);
+        diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.details);
       }
       return result;
     });
@@ -340,8 +398,9 @@ export class ScraperService {
     options?: { refresh?: boolean; signal?: AbortSignal },
   ): Promise<ManhwaChapter> {
     const cacheKey = `provider:${provider}:chapter:${id.trim()}`;
+    const diskCache = ScraperService.getDiskCache(provider, 'chapter');
     if (!options?.refresh) {
-      const diskCached = ScraperService.diskCache.get<ManhwaChapter>(cacheKey);
+      const diskCached = diskCache.get<ManhwaChapter>(cacheKey);
       if (diskCached) {
         await ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.chapter, async () => diskCached);
         return diskCached;
@@ -362,7 +421,7 @@ export class ScraperService {
       if (!result.length) {
         throw new Error('No chapter images found');
       }
-      ScraperService.diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.chapter);
+      diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.chapter);
       return result;
     });
   }

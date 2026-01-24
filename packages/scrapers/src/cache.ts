@@ -88,6 +88,29 @@ export class ScraperCache {
     }
   }
 
+  clear(): number {
+    let removed = 0;
+    try {
+      if (!fs.existsSync(this.cacheDir)) {
+        return 0;
+      }
+      const entries = fs.readdirSync(this.cacheDir);
+      for (const entry of entries) {
+        if (!entry.endsWith('.json')) continue;
+        const target = path.join(this.cacheDir, entry);
+        try {
+          fs.unlinkSync(target);
+          removed += 1;
+        } catch {
+          // Ignore failed deletions.
+        }
+      }
+    } catch {
+      return removed;
+    }
+    return removed;
+  }
+
   /**
    * Helper to wrap an async function with caching
    */

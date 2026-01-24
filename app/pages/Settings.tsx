@@ -20,7 +20,7 @@ import type {
   ScraperQueueSnapshot,
   ScraperQueueLimits,
 } from '../types';
-import { providerOptions, providerShortLabel, Providers } from '../lib/providers';
+import { providerOptions, providerShortLabel, Providers, type ProviderType } from '../lib/providers';
 import { rendererLogger, type RendererLogStatus } from '../lib/renderer-logger';
 
 export type SettingsSection = 'account' | 'app' | 'hosting' | 'themes' | 'scrapers';
@@ -104,6 +104,13 @@ const Settings: React.FC<SettingsProps> = ({
   const [scraperQueueDirty, setScraperQueueDirty] = useState(false);
   const [scraperQueueBusy, setScraperQueueBusy] = useState(false);
   const [scraperQueueError, setScraperQueueError] = useState<string | null>(null);
+  const [scraperCacheProvider, setScraperCacheProvider] =
+    useState<ProviderType | 'all'>('all');
+  const [scraperCacheOperation, setScraperCacheOperation] =
+    useState<'all' | 'search' | 'details' | 'chapter'>('all');
+  const [scraperCacheBusy, setScraperCacheBusy] = useState(false);
+  const [scraperCacheMessage, setScraperCacheMessage] = useState<string | null>(null);
+  const [scraperCacheError, setScraperCacheError] = useState<string | null>(null);
   const [desktopLogStatus, setDesktopLogStatus] = useState<DesktopLogStatus | null>(null);
   const [desktopCrashStatus, setDesktopCrashStatus] = useState<DesktopCrashStatus | null>(null);
   const [desktopLoggingBusy, setDesktopLoggingBusy] = useState(false);
@@ -386,6 +393,30 @@ const Settings: React.FC<SettingsProps> = ({
     }
   };
 
+  const handleClearScraperCache = async () => {
+    setScraperCacheBusy(true);
+    setScraperCacheError(null);
+    setScraperCacheMessage(null);
+    const provider =
+      scraperCacheProvider === 'all' ? undefined : scraperCacheProvider;
+    const operation =
+      scraperCacheOperation === 'all' ? undefined : scraperCacheOperation;
+    try {
+      const result = await api.clearScraperCache({ provider, operation });
+      const providerLabel = provider ? providerShortLabel(provider) : 'all providers';
+      const operationLabel = operation ?? 'all operations';
+      setScraperCacheMessage(
+        `Cleared ${result.memory} memory entries and ${result.disk} disk entries for ${providerLabel} (${operationLabel}).`,
+      );
+      await loadScraperHealth();
+    } catch (error) {
+      console.error('Failed to clear scraper cache', error);
+      setScraperCacheError('Failed to clear scraper cache. Make sure the API is running.');
+    } finally {
+      setScraperCacheBusy(false);
+    }
+  };
+
   const loadDesktopLogging = useCallback(async () => {
     if (!desktopApi.isAvailable) return;
     setDesktopLoggingLoading(true);
@@ -652,6 +683,25 @@ const Settings: React.FC<SettingsProps> = ({
     chapter: 'Chapter',
     image: 'Image',
   };
+  const cacheProviderOptions = useMemo(
+    () => [
+      { id: 'all' as const, label: 'All providers' },
+      ...providerOptions.map((provider) => ({
+        id: provider.id,
+        label: providerShortLabel(provider.id),
+      })),
+    ],
+    [providerOptions],
+  );
+  const cacheOperationOptions = useMemo(
+    () => [
+      { id: 'all', label: 'All operations' },
+      { id: 'search', label: 'Search results' },
+      { id: 'details', label: 'Series details' },
+      { id: 'chapter', label: 'Chapter images' },
+    ],
+    [],
+  );
 
   const handleSaveCredentials = async () => {
     if (!credentials.clientId.trim() || !credentials.clientSecret.trim()) {
@@ -1533,6 +1583,78 @@ const Settings: React.FC<SettingsProps> = ({
               </div>
             </div>
           )}
+        </div>
+
+        <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-xl font-bold text-white">Scraper cache</h2>
+              <p className="text-base text-gray-300 mt-2">
+                Clear cached results when a provider returns stale or broken data.
+              </p>
+            </div>
+            <button
+              onClick={handleClearScraperCache}
+              disabled={scraperCacheBusy}
+              className="px-4 py-2 rounded-lg text-xs font-bold border border-primary bg-primary text-black disabled:opacity-60"
+            >
+              {scraperCacheBusy ? 'Clearing…' : 'Clear cache'}
+            </button>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <label className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-300">
+              <div className="text-xs text-gray-500 uppercase tracking-wide">Provider</div>
+              <select
+                value={scraperCacheProvider}
+                onChange={(event) => {
+                  const value = event.target.value as ProviderType | 'all';
+                  setScraperCacheProvider(value);
+                }}
+                className="mt-2 w-full rounded-lg border border-white/10 bg-surface px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/40"
+              >
+                {cacheProviderOptions.map((provider) => (
+                  <option key={provider.id} value={provider.id}>
+                    {provider.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-300">
+              <div className="text-xs text-gray-500 uppercase tracking-wide">Operation</div>
+              <select
+                value={scraperCacheOperation}
+                onChange={(event) => {
+                  const value = event.target.value as 'all' | 'search' | 'details' | 'chapter';
+                  setScraperCacheOperation(value);
+                }}
+                className="mt-2 w-full rounded-lg border border-white/10 bg-surface px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/40"
+              >
+                {cacheOperationOptions.map((operation) => (
+                  <option key={operation.id} value={operation.id}>
+                    {operation.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          {scraperCacheMessage && (
+            <div className="mt-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100">
+              {scraperCacheMessage}
+            </div>
+          )}
+          {scraperCacheError && (
+            <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+              {scraperCacheError}
+            </div>
+          )}
+
+          <div className="mt-4 text-[11px] text-gray-500">
+            Use cache clears when you see stale results or broken chapters. If you only need a
+            one-off refresh, use the refresh button on the search/reader screen instead of wiping
+            everything.
+          </div>
         </div>
 
         {desktopApi.isAvailable && (
