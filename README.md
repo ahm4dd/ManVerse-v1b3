@@ -116,9 +116,9 @@ ManVerse runs locally by default. For LAN access or production setups:
 
 - ![Self hosting quick start](docs/self-hosting-quick-start.md)
 - ![Self hosting production](docs/self-hosting-production.md)
-- !(Self hosting troubleshooting)[docs/self-hosting-troubleshooting.md]
-- !(configuration)[docs/configuration.md}
-- !(Self hosting guide)[Self-hosting-guide.md]
+- ![Self hosting troubleshooting](docs/self-hosting-troubleshooting.md)
+- ![configuration](docs/configuration.md)
+- ![Self hosting guide](Self-hosting-guide.md)
 
 ## How it works
 
