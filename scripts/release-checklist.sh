@@ -6,6 +6,8 @@ APPIMAGE=${APPIMAGE:-}
 SETUP_EXE=${SETUP_EXE:-}
 PUSH_TAG=${PUSH_TAG:-0}
 SKIP_BUILD=${SKIP_BUILD:-0}
+SKIP_WINDOWS=${SKIP_WINDOWS:-0}
+REQUIRE_WINDOWS=${REQUIRE_WINDOWS:-0}
 
 if [[ -z "$VERSION" ]]; then
   echo "VERSION is required. Example: VERSION=1.2.3 ./scripts/release-checklist.sh"
@@ -31,16 +33,27 @@ if [[ ! -f "$APPIMAGE" ]]; then
 fi
 
 if [[ ! -f "$SETUP_EXE" ]]; then
-  echo "Missing setup exe: $SETUP_EXE"
-  exit 1
+  if [[ "$REQUIRE_WINDOWS" == "1" ]]; then
+    echo "Missing setup exe: $SETUP_EXE"
+    echo "Set REQUIRE_WINDOWS=0 or SKIP_WINDOWS=1 to skip winget/scoop."
+    exit 1
+  fi
+  echo "[release] Windows installer not found; skipping winget/scoop."
+  SKIP_WINDOWS=1
 fi
 
 echo "[release] Bumping packaging manifests"
 
+SKIP_FLAGS=()
+if [[ "$SKIP_WINDOWS" == "1" ]]; then
+  SKIP_FLAGS+=(--skip-winget --skip-scoop)
+fi
+
 bun run bump:packaging -- \
   --version "$VERSION" \
   --appimage "$APPIMAGE" \
-  --setup "$SETUP_EXE"
+  --setup "$SETUP_EXE" \
+  "${SKIP_FLAGS[@]}"
 
 echo "[release] Packaging manifests updated."
 

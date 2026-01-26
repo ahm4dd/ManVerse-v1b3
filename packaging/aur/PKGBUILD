@@ -26,4 +26,5 @@ exec /opt/manverse/ManVerse.AppImage "$@"
 SCRIPT
   install -Dm644 "${srcdir}/manverse.desktop" "${pkgdir}/usr/share/applications/manverse.desktop"
   install -Dm644 "${srcdir}/manverse.png" "${pkgdir}/usr/share/pixmaps/manverse.png"
+  install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

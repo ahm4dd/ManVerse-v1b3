@@ -66,6 +66,9 @@ Use the checklist script to build artifacts and bump packaging manifests:
 VERSION=1.1.1 bun run release:checklist
 ```
 
+If you are running the checklist on Linux and do not have the Windows installer,
+set `SKIP_WINDOWS=1` (or `REQUIRE_WINDOWS=1` to enforce it).
+
 ## Winget
 
 Templates are in `packaging/winget`. Replace placeholders with the current
