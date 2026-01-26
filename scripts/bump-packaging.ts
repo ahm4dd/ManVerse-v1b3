@@ -30,6 +30,7 @@ const appimageName = getArg('--appimage-name');
 const skipAur = hasFlag('--skip-aur');
 const skipWinget = hasFlag('--skip-winget');
 const skipScoop = hasFlag('--skip-scoop');
+const needsSetup = !skipWinget || !skipScoop;
 
 const sha256File = (path: string): string => {
   const data = readFileSync(path);
@@ -43,7 +44,7 @@ const resolveSha = (path: string | undefined, providedSha: string | undefined): 
 };
 
 const appimageShaResolved = resolveSha(appimagePath, appimageSha);
-const setupShaResolved = resolveSha(setupPath, setupSha);
+const setupShaResolved = needsSetup ? resolveSha(setupPath, setupSha) : undefined;
 
 const setupFileName = setupName ?? (setupPath ? basename(setupPath) : undefined);
 const appimageFileName = appimageName ?? (appimagePath ? basename(appimagePath) : `ManVerse-${version}.AppImage`);

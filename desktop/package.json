@@ -3,6 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "author": "ahm4dd <ahmed.emad.edu@gmail.com>",
+  "description": "Local-first manga/manhwa reader with AniList sync and provider scraping.",
   "type": "commonjs",
   "main": "main.cjs",
   "scripts": {
