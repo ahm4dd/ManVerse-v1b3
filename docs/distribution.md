@@ -40,6 +40,21 @@ all files to the `gh-pages` branch.
 You must enable GitHub Pages for this repo:
 - Source: `gh-pages` branch, root folder
 
+### Local build prerequisite (deb/rpm)
+
+Electron-builder uses `fpm` for deb/rpm builds. On some distros you must
+install a libcrypt compatibility package so `fpm` can run:
+
+- Arch: `sudo pacman -S libxcrypt-compat`
+- Ubuntu/Debian: `sudo apt install libcrypt1`
+- Fedora: `sudo dnf install libxcrypt-compat`
+
+`rpmbuild` is also required to produce `.rpm` files:
+
+- Arch: `sudo pacman -S rpm-tools`
+- Ubuntu/Debian: `sudo apt install rpm`
+- Fedora: `sudo dnf install rpm-build`
+
 ## AUR
 
 We publish a binary package as `manverse-bin`.
@@ -68,6 +83,9 @@ VERSION=1.1.1 bun run release:checklist
 
 If you are running the checklist on Linux and do not have the Windows installer,
 set `SKIP_WINDOWS=1` (or `REQUIRE_WINDOWS=1` to enforce it).
+
+If your local machine cannot build RPMs, set `SKIP_RPM=1` to build only
+AppImage + deb locally. The GitHub workflow will still build RPMs on tag push.
 
 ## AUR release helper
 

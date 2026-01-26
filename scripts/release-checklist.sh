@@ -8,15 +8,70 @@ PUSH_TAG=${PUSH_TAG:-0}
 SKIP_BUILD=${SKIP_BUILD:-0}
 SKIP_WINDOWS=${SKIP_WINDOWS:-0}
 REQUIRE_WINDOWS=${REQUIRE_WINDOWS:-0}
+SKIP_RPM=${SKIP_RPM:-0}
 
 if [[ -z "$VERSION" ]]; then
   echo "VERSION is required. Example: VERSION=1.2.3 ./scripts/release-checklist.sh"
   exit 1
 fi
 
+ensure_fpm_runtime() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    return 0
+  fi
+
+  if command -v ldconfig >/dev/null 2>&1; then
+    if ldconfig -p 2>/dev/null | rg -q "libcrypt\\.so\\.1"; then
+      return 0
+    fi
+  fi
+
+  for candidate in /usr/lib/libcrypt.so.1 /lib/libcrypt.so.1 /usr/lib64/libcrypt.so.1; do
+    if [[ -e "$candidate" ]]; then
+      return 0
+    fi
+  done
+
+  cat <<'MSG'
+[release] Missing libcrypt.so.1 (required by fpm for deb/rpm packaging).
+Install it and re-run:
+  - Arch:   sudo pacman -S libxcrypt-compat
+  - Ubuntu: sudo apt install libcrypt1
+  - Fedora: sudo dnf install libxcrypt-compat
+MSG
+  exit 1
+}
+
+ensure_rpmbuild() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    return 0
+  fi
+
+  if command -v rpmbuild >/dev/null 2>&1; then
+    return 0
+  fi
+
+  cat <<'MSG'
+[release] Missing rpmbuild (required to produce .rpm packages).
+Install it and re-run:
+  - Arch:   sudo pacman -S rpm-tools
+  - Ubuntu: sudo apt install rpm
+  - Fedora: sudo dnf install rpm-build
+MSG
+  exit 1
+}
+
 if [[ "$SKIP_BUILD" != "1" ]]; then
+  ensure_fpm_runtime
+  if [[ "$SKIP_RPM" != "1" ]]; then
+    ensure_rpmbuild
+  fi
   echo "[release] Building desktop artifacts"
-  bun run build:desktop
+  if [[ "$SKIP_RPM" == "1" ]]; then
+    ELECTRON_BUILDER_TARGETS="AppImage deb" bun run build:desktop
+  else
+    bun run build:desktop
+  fi
 fi
 
 if [[ -z "$APPIMAGE" ]]; then

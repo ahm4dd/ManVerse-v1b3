@@ -4,6 +4,7 @@ set -euo pipefail
 VERSION=${VERSION:-}
 AUR_DIR=${AUR_DIR:-}
 SKIP_WINDOWS=${SKIP_WINDOWS:-1}
+SKIP_RPM=${SKIP_RPM:-0}
 PUSH_AUR=${PUSH_AUR:-0}
 PUSH_TAG=${PUSH_TAG:-0}
 
@@ -20,11 +21,8 @@ fi
 echo "[release] Syncing version to ${VERSION}"
 bun run version:sync -- --set "$VERSION"
 
-echo "[release] Building desktop artifacts"
-bun run build:desktop
-
-echo "[release] Updating packaging manifests"
-VERSION="$VERSION" SKIP_WINDOWS="$SKIP_WINDOWS" bun run release:checklist
+echo "[release] Building desktop artifacts and updating packaging manifests"
+VERSION="$VERSION" SKIP_WINDOWS="$SKIP_WINDOWS" SKIP_RPM="$SKIP_RPM" bun run release:checklist
 
 echo "[release] Committing release artifacts"
 git add package.json app/package.json api/package.json desktop/package.json packages/*/package.json docs/ README.md packaging/ scripts/ .github/workflows

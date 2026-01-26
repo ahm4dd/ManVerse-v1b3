@@ -77,7 +77,7 @@ sudo pacman -S fuse2
 Install the `.deb` directly:
 
 ```bash
-sudo apt install ./ManVerse_*.deb
+sudo apt install ./manverse_*_amd64.deb
 ```
 
 Install the `.rpm` directly:
