@@ -1,136 +1,151 @@
 # ManVerse
 
-ManVerse is a local‑first manga/manhwa reader with AniList sync and provider scraping. It runs on your own machine, tracks your library and progress, and lets you read from providers while keeping AniList in sync.
+Local-first manga/manhwa reader with AniList sync and provider scraping. ManVerse runs on your machine, stores your library locally, and lets you read and track progress without a hosted backend.
 
-This repo contains:
-- `app/` — React + Vite frontend
-- `api/` — Bun + Hono API
-- `packages/*` — shared libraries and scrapers
-- `desktop/` — Electron desktop wrapper
+[![Release](https://img.shields.io/github/v/release/ahm4dd/ManVerse?sort=semver)](https://github.com/ahm4dd/ManVerse/releases)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-## Quick start (desktop users)
+## Demo
 
-If you downloaded the desktop app, you do not need Bun or Node.
+Add screenshots and a short demo video here.
 
-1) Install the app
-- Windows: run the `.exe` installer
-- Linux: run the `.AppImage`
+- **Screenshots:** drop files into a folder like `docs/assets/` and link them here.
+- **Video:** link a short demo (YouTube, MP4, or GIF).
 
-2) Launch ManVerse and finish setup
-- Click **Continue with AniList** to connect your account
-- If you don’t want AniList yet, use **Try Demo Account**
+## Why ManVerse
 
-3) One‑time AniList setup (recommended)
-- Open **Settings → AniList setup**
-- Paste your **Client ID** and **Client Secret**
-- Save, then click **Continue with AniList**
+- **Local-first library** with history and progress stored on your machine.
+- **AniList sync** to keep your profile up to date.
+- **Provider search + reading** with manual mapping when titles differ.
+- **Offline downloads** for chapters.
+- **Desktop notifications** for new releases (optional).
+- **In-app updates** for the desktop app.
 
-The app includes a step‑by‑step setup guide inside the UI.
+## Installation
 
-## Quick start (developers)
+### Windows (desktop)
 
-You need Bun 1.3+ installed.
+- Download the latest `ManVerse-Setup.exe` from Releases.
+- Run the installer and launch ManVerse.
+
+### Linux (desktop, recommended)
+
+Use the one-line installer after the GitHub Pages repo is published:
+
+```bash
+curl -fsSL https://ahm4dd.github.io/ManVerse/install.sh | sudo bash
+```
+
+Manual repo setup (apt):
+
+```bash
+sudo install -d -m 0755 /usr/share/keyrings
+curl -fsSL https://ahm4dd.github.io/ManVerse/public.key | sudo gpg --dearmor -o /usr/share/keyrings/manverse.gpg
+
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/manverse.gpg] https://ahm4dd.github.io/ManVerse/deb stable main" | \
+  sudo tee /etc/apt/sources.list.d/manverse.list > /dev/null
+
+sudo apt update
+sudo apt install manverse
+```
+
+Manual repo setup (dnf):
+
+```bash
+sudo tee /etc/yum.repos.d/manverse.repo > /dev/null <<'REPO'
+[manverse]
+name=ManVerse
+baseurl=https://ahm4dd.github.io/ManVerse/rpm/
+enabled=1
+gpgcheck=1
+gpgkey=https://ahm4dd.github.io/ManVerse/public.key
+REPO
+
+sudo dnf install manverse
+```
+
+### Arch/Manjaro (AUR)
+
+```bash
+yay -S manverse-bin
+```
+
+If AppImage fails with FUSE errors:
+
+```bash
+sudo pacman -S fuse2
+```
+
+### AppImage (manual)
+
+Download `ManVerse-<version>.AppImage` from Releases and run it directly.
+
+## Updates
+
+- **Desktop app:** checks automatically and can update in-app.
+- **apt/dnf:** update via your package manager.
+- **AUR:** update via your AUR helper.
+
+If the in-app updater does not find updates, verify the release assets include `latest-linux.yml`.
+
+## AniList setup
+
+Create your own AniList app:
+
+1) Open https://anilist.co/settings/developer  
+2) Create a new app  
+3) Set the redirect URL:
+
+```
+http://localhost:3001/api/auth/anilist/callback
+```
+
+4) Paste Client ID/Secret in **Settings → AniList setup**
+
+If you enable LAN hosting, update the redirect URL to:
+
+```
+http://<your-lan-host>:3001/api/auth/anilist/callback
+```
+
+Only one redirect URL can be active at a time.
+
+## Self-hosting and LAN
+
+ManVerse runs locally by default. For LAN access or production setups:
+
+- `docs/self-hosting-quick-start.md`
+- `docs/self-hosting-production.md`
+- `docs/self-hosting-troubleshooting.md`
+- `docs/configuration.md`
+- `Self-hosting-guide.md`
+
+## How it works
+
+- **Frontend:** React + Vite (`app/`)
+- **API:** Bun + Hono (`api/`)
+- **Scrapers + shared libs:** `packages/*`
+- **Desktop app:** Electron wrapper (`desktop/`)
+
+No hosted backend required.
+
+## Development
+
+Prereqs: Bun 1.3+
 
 ```bash
 bun install
 bun run dev
 ```
 
-Open `http://localhost:3000`.
-
-If you prefer separate terminals:
+Separate terminals:
 
 ```bash
 bun run dev:api
 bun run dev:app
 ```
 
-## What you can do
-
-ManVerse is built around a local library and reading workflow:
-
-- **AniList sync**: login, view your library, sync progress, and pull stats
-- **Provider scraping**: search and read chapters from providers
-- **Manual mapping**: link a provider series to AniList when titles differ
-- **Continue reading**: resume from the last chapter you read
-- **Recent reads**: local history even without AniList
-- **Offline downloads**: queue chapters and read them later
-- **Background notifier**: optional checks for new chapter releases
-- **Desktop updates**: in‑app update checks and restart‑to‑update
-
-## How it works
-
-- The frontend calls a local API (running on your machine).
-- The API fetches AniList data and scrapes providers for chapters/images.
-- Your progress, mappings, and history live in a local SQLite database.
-
-No hosted backend is required.
-
-## AniList setup (manual)
-
-You need your own AniList application credentials.
-
-1) Open https://anilist.co/settings/developer
-2) Create a new app
-3) Set the redirect URL to:
-
-```
-http://localhost:3001/api/auth/anilist/callback
-```
-
-4) Enter the Client ID and Client Secret in **Settings → AniList setup**
-
-If the redirect URL does not match exactly, AniList login will fail.
-
-## Configuration
-
-Configuration details are documented in `docs/configuration.md`.
-
-Common settings:
-
-API (`api/.env`)
-- `PORT` (default: 3001)
-- `FRONTEND_URL` (default: http://localhost:3000)
-- `FRONTEND_AUTH_PATH` (default: `/`)
-- `CORS_ORIGIN` (default: http://localhost:3000)
-- `JWT_SECRET` (required)
-- `ANILIST_CLIENT_ID` / `ANILIST_CLIENT_SECRET` (required)
-- `ANILIST_REDIRECT_URI` (default: http://localhost:3001/api/auth/anilist/callback)
-- `ANILIST_RPM` (default: 30)
-
-Frontend (`app/.env.local`)
-- `VITE_API_URL` (default: http://localhost:3001)
-
-## Data storage
-
-Local database path:
-- Linux: `~/.config/manverse/data.db`
-- Windows: `%APPDATA%/manverse/data.db`
-
-Downloads:
-- Linux: `~/.config/manverse/downloads`
-- Windows: `%APPDATA%/manverse/downloads`
-
-## Provider mapping
-
-Provider titles often differ from AniList titles. You can link them manually:
-
-1) Open a series page
-2) Choose **Link to AniList**
-3) Search or paste an AniList URL/ID
-
-Once mapped, provider chapters can be fetched without re‑searching each time.
-
-## API docs (Scalar)
-
-The backend serves live API docs:
-
-- Scalar UI: `http://localhost:3001/api/docs`
-- OpenAPI JSON: `http://localhost:3001/api/openapi.json`
-
-## Desktop app (Electron)
-
-Run desktop in dev:
+Desktop dev:
 
 ```bash
 bun run dev:desktop
@@ -142,13 +157,23 @@ Build desktop locally:
 bun run build:desktop
 ```
 
+## Data storage
+
+Database:
+- Linux: `~/.config/manverse/data.db`
+- Windows: `%APPDATA%/manverse/data.db`
+
+Downloads:
+- Linux: `~/.config/manverse/downloads`
+- Windows: `%APPDATA%/manverse/downloads`
+
 ## Troubleshooting
 
-- **AniList login fails**: check Client ID, Secret, and Redirect URL
-- **Port already in use**: change `PORT` in `api/.env`
-- **CORS errors**: set `CORS_ORIGIN` to your frontend URL
-- **Provider scraping issues**: try another provider or refresh
+- **AniList login fails:** verify Client ID/Secret and redirect URL.
+- **Port already in use:** change `PORT` in `api/.env`.
+- **CORS errors:** set `CORS_ORIGIN` to your frontend URL.
+- **Provider issues:** try another provider or re-map the series.
 
 ## License
 
-Apache‑2.0. See `LICENSE`.
+Apache-2.0. See `LICENSE`.
