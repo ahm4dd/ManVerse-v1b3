@@ -19,7 +19,8 @@
     "postinstall": "bun ./scripts/bootstrap.ts",
     "version:sync": "bun ./scripts/version.ts",
     "bump:packaging": "bun ./scripts/bump-packaging.ts",
-    "release:checklist": "bash ./scripts/release-checklist.sh"
+    "release:checklist": "bash ./scripts/release-checklist.sh",
+    "release:aur": "bash ./scripts/release-aur.sh"
   },
   "devDependencies": {
     "concurrently": "^9.2.0"

@@ -69,6 +69,21 @@ VERSION=1.1.1 bun run release:checklist
 If you are running the checklist on Linux and do not have the Windows installer,
 set `SKIP_WINDOWS=1` (or `REQUIRE_WINDOWS=1` to enforce it).
 
+## AUR release helper
+
+To avoid placeholder uploads, use the helper which downloads the release
+AppImage from GitHub, updates checksums, and optionally pushes to AUR:
+
+```bash
+VERSION=1.1.1 AUR_DIR=../manverse-bin bun run release:aur
+```
+
+To push automatically:
+
+```bash
+VERSION=1.1.1 AUR_DIR=../manverse-bin PUSH_AUR=1 bun run release:aur
+```
+
 ## Winget
 
 Templates are in `packaging/winget`. Replace placeholders with the current
