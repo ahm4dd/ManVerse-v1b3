@@ -5,6 +5,9 @@ VERSION=${VERSION:-}
 AUR_DIR=${AUR_DIR:-}
 PUSH_AUR=${PUSH_AUR:-0}
 APPIMAGE_URL=${APPIMAGE_URL:-}
+WAIT_SECONDS=${WAIT_SECONDS:-120}
+WAIT_INTERVAL=${WAIT_INTERVAL:-5}
+MIN_BYTES=${MIN_BYTES:-1048576}
 
 if [[ -z "$VERSION" ]]; then
   echo "VERSION is required. Example: VERSION=2.0.0 AUR_DIR=../manverse-bin ./scripts/release-aur.sh"
@@ -34,8 +37,28 @@ if ! command -v sha256sum >/dev/null 2>&1; then
 fi
 
 echo "[aur] Downloading AppImage from ${APPIMAGE_URL}"
+elapsed=0
+while true; do
+  if curl -fsI "$APPIMAGE_URL" >/dev/null; then
+    break
+  fi
+  if (( elapsed >= WAIT_SECONDS )); then
+    echo "Release asset not available after ${WAIT_SECONDS}s. Verify the release is uploaded."
+    exit 1
+  fi
+  echo "[aur] Waiting for release asset... (${elapsed}s)"
+  sleep "$WAIT_INTERVAL"
+  elapsed=$((elapsed + WAIT_INTERVAL))
+done
+
 if ! curl -fL -o "$APPIMAGE_PATH" "$APPIMAGE_URL"; then
   echo "Failed to download AppImage. Verify the release asset exists."
+  exit 1
+fi
+
+file_size=$(stat -c %s "$APPIMAGE_PATH" 2>/dev/null || stat -f %z "$APPIMAGE_PATH")
+if (( file_size < MIN_BYTES )); then
+  echo "Downloaded AppImage is too small (${file_size} bytes)."
   exit 1
 fi
 
@@ -56,6 +79,11 @@ bun run bump:packaging -- \
   --appimage "$APPIMAGE_PATH" \
   --skip-winget \
   --skip-scoop
+
+if rg -n "__VERSION__|__APPIMAGE_SHA256__" packaging/aur/PKGBUILD packaging/aur/.SRCINFO >/dev/null; then
+  echo "AUR placeholders detected after bump. Aborting."
+  exit 1
+fi
 
 if [[ -z "$AUR_DIR" ]]; then
   echo "[aur] AUR_DIR not set; packaging/aur updated in repo only."
