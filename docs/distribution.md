@@ -1,0 +1,78 @@
+# Desktop distribution (maintainers)
+
+This document explains how the desktop packages are published for Linux and how
+we keep the install experience simple for users.
+
+## Linux repos (apt and dnf)
+
+We publish signed apt and dnf repositories to GitHub Pages.
+
+Repo layout on GitHub Pages:
+- https://ahm4dd.github.io/ManVerse/deb
+- https://ahm4dd.github.io/ManVerse/rpm
+
+### Required secrets
+
+Add these GitHub Actions secrets in this repo:
+- `MANVERSE_GPG_PRIVATE_KEY`: ASCII-armored private key for repo signing
+- `MANVERSE_GPG_KEY_ID`: key fingerprint or long key id used to sign
+- `MANVERSE_GPG_PASSPHRASE`: passphrase (optional)
+
+### Generate a signing key
+
+```bash
+gpg --quick-gen-key "ManVerse Repo (packages)" default default 0
+
+gpg --armor --export > public.key
+
+gpg --armor --export-secret-keys > private.key
+```
+
+- Upload `public.key` to the repo output (the publish script does this).
+- Store `private.key` in `MANVERSE_GPG_PRIVATE_KEY`.
+
+### Publish workflow
+
+The workflow `.github/workflows/publish-repos.yml` builds Linux packages and
+runs `scripts/publish-linux-repos.sh` to generate repo metadata. It publishes
+all files to the `gh-pages` branch.
+
+You must enable GitHub Pages for this repo:
+- Source: `gh-pages` branch, root folder
+
+## AUR
+
+We publish a binary package as `manverse-bin`.
+
+The AUR template lives in `packaging/aur`. Update the version and checksums,
+then push it to AUR.
+
+You can update manifests with the helper script:
+
+```bash
+bun scripts/bump-packaging.ts \\
+  --version 1.1.1 \\
+  --appimage ./desktop/dist/ManVerse-1.1.1.AppImage \\
+  --setup ./desktop/dist/ManVerse-Setup.exe
+```
+
+The script replaces placeholder values in AUR, winget, and scoop templates.
+
+## Release checklist
+
+Use the checklist script to build artifacts and bump packaging manifests:
+
+```bash
+VERSION=1.1.1 bun run release:checklist
+```
+
+## Winget
+
+Templates are in `packaging/winget`. Replace placeholders with the current
+version and SHA256 of the Windows installer, then submit to:
+https://github.com/microsoft/winget-pkgs
+
+## Scoop
+
+A template manifest lives in `packaging/scoop`. Replace placeholders and push
+it to the scoop bucket repo.

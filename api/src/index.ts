@@ -68,7 +68,7 @@ app.doc('/api/openapi.json', {
   openapi: '3.0.0',
   info: {
     title: 'ManVerse API',
-    version: '1.1.1',
+    version: '2.0.0',
   },
   servers: [
     {
