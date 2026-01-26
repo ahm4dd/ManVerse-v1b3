@@ -114,11 +114,11 @@ Only one redirect URL can be active at a time.
 
 ManVerse runs locally by default. For LAN access or production setups:
 
-- `docs/self-hosting-quick-start.md`
-- `docs/self-hosting-production.md`
-- `docs/self-hosting-troubleshooting.md`
-- `docs/configuration.md`
-- `Self-hosting-guide.md`
+- ![Self hosting quick start](docs/self-hosting-quick-start.md)
+- ![Self hosting production](docs/self-hosting-production.md)
+- !(Self hosting troubleshooting)[docs/self-hosting-troubleshooting.md]
+- !(configuration)[docs/configuration.md}
+- !(Self hosting guide)[Self-hosting-guide.md]
 
 ## How it works
 
