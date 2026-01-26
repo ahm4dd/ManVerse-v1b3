@@ -17,7 +17,9 @@
     "build:desktop": "bun run --cwd desktop build",
     "setup": "bun ./scripts/bootstrap.ts",
     "postinstall": "bun ./scripts/bootstrap.ts",
-    "version:sync": "bun ./scripts/version.ts"
+    "version:sync": "bun ./scripts/version.ts",
+    "bump:packaging": "bun ./scripts/bump-packaging.ts",
+    "release:checklist": "bash ./scripts/release-checklist.sh"
   },
   "devDependencies": {
     "concurrently": "^9.2.0"
