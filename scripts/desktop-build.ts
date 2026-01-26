@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 const rootDir = resolve(import.meta.dir, "..");
@@ -6,12 +7,21 @@ const desktopDir = resolve(rootDir, "desktop");
 const appDir = resolve(rootDir, "app");
 
 const bunPath = Bun.which("bun") ?? "bun";
-const electronBuilderBin = resolve(
-  desktopDir,
-  "node_modules",
-  ".bin",
-  process.platform === "win32" ? "electron-builder.cmd" : "electron-builder",
+const isWin = process.platform === "win32";
+const electronBuilderName = isWin ? "electron-builder.cmd" : "electron-builder";
+const electronBuilderCandidates = [
+  Bun.which("electron-builder"),
+  resolve(rootDir, "node_modules", ".bin", electronBuilderName),
+  resolve(desktopDir, "node_modules", ".bin", electronBuilderName),
+].filter((candidate): candidate is string => Boolean(candidate));
+const electronBuilderBin = electronBuilderCandidates.find((candidate) =>
+  existsSync(candidate),
 );
+if (!electronBuilderBin) {
+  throw new Error(
+    "electron-builder not found. Run 'bun install' in the repo root.",
+  );
+}
 
 const run = (cmd: string, args: string[], cwd?: string) =>
   new Promise<void>((resolvePromise, rejectPromise) => {
