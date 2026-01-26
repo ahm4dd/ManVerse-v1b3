@@ -1,0 +1,62 @@
+import { spawn } from "node:child_process";
+import { resolve } from "node:path";
+
+const rootDir = resolve(import.meta.dir, "..");
+const desktopDir = resolve(rootDir, "desktop");
+const appDir = resolve(rootDir, "app");
+
+const bunPath = Bun.which("bun") ?? "bun";
+const electronBuilderBin = resolve(
+  desktopDir,
+  "node_modules",
+  ".bin",
+  process.platform === "win32" ? "electron-builder.cmd" : "electron-builder",
+);
+
+const run = (cmd: string, args: string[], cwd?: string) =>
+  new Promise<void>((resolvePromise, rejectPromise) => {
+    const child = spawn(cmd, args, {
+      cwd,
+      stdio: "inherit",
+      env: process.env,
+    });
+    child.on("exit", (code) => {
+      if (code === 0) {
+        resolvePromise();
+      } else {
+        rejectPromise(new Error(`Command failed (${code}): ${cmd} ${args.join(" ")}`));
+      }
+    });
+    child.on("error", rejectPromise);
+  });
+
+const main = async () => {
+  await run(bunPath, ["--cwd", appDir, "build"]);
+  await run(bunPath, [resolve(rootDir, "scripts/prepare-runtime.ts")]);
+  await run(bunPath, [resolve(rootDir, "scripts/bundle-bun.ts")]);
+
+  const ebArgs = ["--config", "electron-builder.json"];
+  const isLinux = process.platform === "linux";
+  const isCi = process.env.CI === "true" || process.env.CI === "1";
+  const skipRpmFlag = process.env.SKIP_RPM;
+  const skipRpm =
+    skipRpmFlag === "1" ||
+    skipRpmFlag === "true" ||
+    skipRpmFlag === "yes";
+  const defaultTargets =
+    isLinux && !isCi && skipRpmFlag === undefined ? "AppImage deb" : "";
+  const targets =
+    process.env.ELECTRON_BUILDER_TARGETS?.trim() ||
+    (skipRpm || defaultTargets ? "AppImage deb" : "");
+
+  if (isLinux && targets) {
+    ebArgs.push("--linux", ...targets.split(/\s+/));
+  }
+
+  await run(electronBuilderBin, ebArgs, desktopDir);
+};
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
