@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DIST_DIR=${DIST_DIR:-"$ROOT_DIR/desktop/dist"}
 OUT_DIR=${OUT_DIR:-"$ROOT_DIR/repo"}
+BASE_URL=${REPO_BASE_URL:-"https://ahm4dd.github.io/ManVerse"}
 DEB_REPO="$OUT_DIR/deb"
 RPM_REPO="$OUT_DIR/rpm"
 
@@ -76,5 +77,20 @@ else
 fi
 
 export_public_key
+
+if [[ -f "$ROOT_DIR/packaging/install/install.sh" ]]; then
+  cp "$ROOT_DIR/packaging/install/install.sh" "$OUT_DIR/install.sh"
+  chmod +x "$OUT_DIR/install.sh"
+fi
+
+cat > "$OUT_DIR/manverse.repo" <<EOF
+[manverse]
+name=ManVerse
+baseurl=${BASE_URL}/rpm
+enabled=1
+gpgcheck=1
+gpgkey=${BASE_URL}/public.key
+metadata_expire=1h
+EOF
 
 log "Repo output: $OUT_DIR"

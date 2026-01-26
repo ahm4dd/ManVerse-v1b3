@@ -29,6 +29,14 @@ Packages are currently x86_64 only.
 
 ### Debian/Ubuntu (apt repo)
 
+One-line install (after the GitHub Pages repo is published):
+
+```bash
+curl -fsSL https://ahm4dd.github.io/ManVerse/install.sh | sudo bash
+```
+
+Manual repo setup:
+
 ```bash
 sudo install -d -m 0755 /usr/share/keyrings
 curl -fsSL https://ahm4dd.github.io/ManVerse/public.key | sudo gpg --dearmor -o /usr/share/keyrings/manverse.gpg
@@ -41,6 +49,12 @@ sudo apt install manverse
 ```
 
 ### Fedora/RHEL (dnf repo)
+
+One-line install (after the GitHub Pages repo is published):
+
+```bash
+curl -fsSL https://ahm4dd.github.io/ManVerse/install.sh | sudo bash
+```
 
 ```bash
 sudo tee /etc/yum.repos.d/manverse.repo > /dev/null <<'REPO'
