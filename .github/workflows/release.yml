@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     env:
       BUN_BUNDLE_VERSION: '1.3.5'
     strategy:
@@ -37,3 +39,26 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           CI: 'true'
+
+      - name: Upload Linux artifacts to GitHub Release
+        if: runner.os == 'Linux'
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          files: |
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+            desktop/dist/*.rpm
+          fail_on_unmatched_files: false
+
+      - name: Upload Windows artifacts to GitHub Release
+        if: runner.os == 'Windows'
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          files: |
+            desktop/dist/*.exe
+            desktop/dist/*.msi
+            desktop/dist/*.yml
+            desktop/dist/*.blockmap
+          fail_on_unmatched_files: false

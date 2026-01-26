@@ -25,6 +25,11 @@ jobs:
       - name: Install dependencies
         run: bun install
 
+      - name: Install build tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcrypt1 rpm
+
       - name: Bundle Bun runtime
         run: bun ./scripts/bundle-bun.ts
 
