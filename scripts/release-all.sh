@@ -22,7 +22,7 @@ echo "[release] Syncing version to ${VERSION}"
 bun run version:sync -- --set "$VERSION"
 
 echo "[release] Building desktop artifacts and updating packaging manifests"
-VERSION="$VERSION" SKIP_WINDOWS="$SKIP_WINDOWS" SKIP_RPM="$SKIP_RPM" bun run release:checklist
+VERSION="$VERSION" SKIP_WINDOWS="$SKIP_WINDOWS" SKIP_RPM="$SKIP_RPM" RELEASE_ALL=1 PUSH_TAG=0 bun run release:checklist
 
 echo "[release] Committing release artifacts"
 git add package.json app/package.json api/package.json desktop/package.json packages/*/package.json docs/ README.md packaging/ scripts/ .github/workflows
@@ -31,9 +31,14 @@ if ! git diff --cached --quiet; then
 fi
 
 if [[ "$PUSH_TAG" == "1" ]]; then
-  echo "[release] Tagging v${VERSION}"
-  git tag "v${VERSION}"
-  git push origin main "v${VERSION}"
+  if git rev-parse "v${VERSION}" >/dev/null 2>&1; then
+    echo "[release] Tag v${VERSION} already exists; skipping tag creation."
+    git push origin "v${VERSION}" || true
+  else
+    echo "[release] Tagging v${VERSION}"
+    git tag "v${VERSION}"
+    git push origin main "v${VERSION}"
+  fi
 else
   echo "[release] Skipping tag push (set PUSH_TAG=1 to publish apt/dnf)"
 fi
