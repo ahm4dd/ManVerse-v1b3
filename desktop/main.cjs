@@ -540,7 +540,9 @@ let updateStatus = {
   state: 'idle',
   version: null,
   message: null,
+  checkedAt: null,
 };
+let updateCheckInFlight = false;
 
 function broadcastUpdateStatus() {
   BrowserWindow.getAllWindows().forEach((win) => {
@@ -551,6 +553,34 @@ function broadcastUpdateStatus() {
 function setUpdateStatus(next) {
   updateStatus = { ...updateStatus, ...next };
   broadcastUpdateStatus();
+}
+
+async function checkForUpdates(reason = 'manual') {
+  if (isDev || process.env.MANVERSE_DISABLE_UPDATES === 'true') {
+    return { ok: false, reason: 'disabled' };
+  }
+  if (updateCheckInFlight) {
+    return { ok: false, reason: 'in-progress' };
+  }
+  updateCheckInFlight = true;
+  setUpdateStatus({
+    state: 'checking',
+    message: null,
+    checkedAt: new Date().toISOString(),
+  });
+  try {
+    await autoUpdater.checkForUpdates();
+    return { ok: true };
+  } catch (error) {
+    setUpdateStatus({
+      state: 'error',
+      message: error?.message || 'Update failed',
+      checkedAt: new Date().toISOString(),
+    });
+    return { ok: false, reason: 'error' };
+  } finally {
+    updateCheckInFlight = false;
+  }
 }
 
 function spawnProcess(command, args, options) {
@@ -1362,15 +1392,29 @@ function initAutoUpdates() {
   });
 
   autoUpdater.on('update-available', (info) => {
-    setUpdateStatus({ state: 'available', version: info?.version ?? null, message: null });
+    setUpdateStatus({
+      state: 'available',
+      version: info?.version ?? null,
+      message: null,
+      checkedAt: new Date().toISOString(),
+    });
   });
 
   autoUpdater.on('update-not-available', () => {
-    setUpdateStatus({ state: 'idle', version: null, message: null });
+    setUpdateStatus({
+      state: 'idle',
+      version: null,
+      message: null,
+      checkedAt: new Date().toISOString(),
+    });
   });
 
   autoUpdater.on('update-downloaded', async (info) => {
-    setUpdateStatus({ state: 'downloaded', version: info?.version ?? updateStatus.version });
+    setUpdateStatus({
+      state: 'downloaded',
+      version: info?.version ?? updateStatus.version,
+      checkedAt: new Date().toISOString(),
+    });
     const response = await dialog.showMessageBox(mainWindow ?? undefined, {
       type: 'info',
       buttons: ['Restart now', 'Later'],
@@ -1391,10 +1435,11 @@ function initAutoUpdates() {
     setUpdateStatus({
       state: 'error',
       message: error?.message || 'Update failed',
+      checkedAt: new Date().toISOString(),
     });
   });
 
-  autoUpdater.checkForUpdatesAndNotify();
+  checkForUpdates('startup').catch(() => {});
 }
 
 async function bootstrap() {
@@ -1503,6 +1548,7 @@ app.whenReady().then(() => {
     isMaximized: mainWindow?.isMaximized() ?? false,
   }));
   ipcMain.handle('manverse:getUpdateStatus', () => updateStatus);
+  ipcMain.handle('manverse:checkForUpdates', () => checkForUpdates('manual'));
   ipcMain.handle('manverse:installUpdate', () => {
     autoUpdater.quitAndInstall();
     return { ok: true };

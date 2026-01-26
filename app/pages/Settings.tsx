@@ -57,6 +57,7 @@ const Settings: React.FC<SettingsProps> = ({
   const [desktopSettings, setDesktopSettings] = useState<DesktopSettings | null>(null);
   const [loading, setLoading] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [credentials, setCredentials] = useState({
     clientId: '',
     clientSecret: '',
@@ -655,6 +656,9 @@ const Settings: React.FC<SettingsProps> = ({
   const notifierEnabled = Boolean(desktopSettings?.notifierEnabled);
   const launchOnStartup = Boolean(desktopSettings?.launchOnStartup);
   const updateReady = updateStatus?.state === 'downloaded';
+  const lastCheckedLabel = updateStatus?.checkedAt
+    ? new Date(updateStatus.checkedAt).toLocaleTimeString()
+    : null;
   const apiUrl = getApiUrl();
   const defaultRedirectUri = buildRedirectUri(apiUrl);
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -959,6 +963,47 @@ const Settings: React.FC<SettingsProps> = ({
 
   const renderAppSection = () => (
     <div className="space-y-6">
+      {desktopApi.isAvailable && (
+        <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-xl font-bold text-white">Updates</h2>
+              <p className="text-sm text-gray-400 mt-1">
+                {updateStatus?.state === 'checking' && 'Checking for updates...'}
+                {updateStatus?.state === 'available' && 'Update found. Downloading...'}
+                {updateStatus?.state === 'downloaded' && 'Update ready to install.'}
+                {updateStatus?.state === 'error' &&
+                  (updateStatus.message || 'Update check failed.')}
+                {updateStatus?.state === 'idle' && lastCheckedLabel
+                  ? `Up to date. Last checked at ${lastCheckedLabel}.`
+                  : updateStatus?.state === 'idle'
+                    ? 'Check for updates to stay current.'
+                    : null}
+              </p>
+            </div>
+            <button
+              onClick={async () => {
+                if (!desktopApi.checkForUpdates || checkingUpdates) return;
+                setCheckingUpdates(true);
+                try {
+                  await desktopApi.checkForUpdates();
+                } finally {
+                  setCheckingUpdates(false);
+                }
+              }}
+              className="px-4 py-2 rounded-lg text-sm font-bold bg-white/10 text-white border border-white/10 hover:bg-white/20 transition disabled:opacity-60"
+              disabled={checkingUpdates || updateStatus?.state === 'checking'}
+            >
+              {updateStatus?.state === 'checking' || checkingUpdates
+                ? 'Checking...'
+                : 'Check for updates'}
+            </button>
+          </div>
+          <p className="text-xs text-gray-500 mt-3">
+            If you installed via apt/dnf, updates also arrive through your package manager.
+          </p>
+        </div>
+      )}
       {desktopApi.isAvailable && updateReady && (
         <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">

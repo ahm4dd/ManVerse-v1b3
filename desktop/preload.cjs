@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('manverse', {
   updateSetting: (key, value) =>
     ipcRenderer.invoke('manverse:updateSetting', { key, value }),
   getUpdateStatus: () => ipcRenderer.invoke('manverse:getUpdateStatus'),
+  checkForUpdates: () => ipcRenderer.invoke('manverse:checkForUpdates'),
   installUpdate: () => ipcRenderer.invoke('manverse:installUpdate'),
   onUpdateStatus: (callback) => {
     const listener = (_event, payload) => callback(payload);

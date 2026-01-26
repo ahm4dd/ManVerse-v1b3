@@ -13,6 +13,7 @@ export type UpdateStatus = {
   state: 'idle' | 'checking' | 'available' | 'downloaded' | 'error';
   version: string | null;
   message: string | null;
+  checkedAt?: string | null;
 };
 
 export type NotifierEvent = {
@@ -89,6 +90,7 @@ type DesktopBridge = {
   getSettings: () => Promise<DesktopSettings>;
   updateSetting: (key: keyof DesktopSettings, value: unknown) => Promise<DesktopSettings>;
   getUpdateStatus?: () => Promise<UpdateStatus>;
+  checkForUpdates?: () => Promise<{ ok: boolean; reason?: string }>;
   installUpdate?: () => Promise<{ ok: boolean }>;
   onUpdateStatus?: (callback: (status: UpdateStatus) => void) => () => void;
   getNotifierEvents?: () => Promise<NotifierEvent[]>;
@@ -140,6 +142,12 @@ export const desktopApi = {
       return null;
     }
     return bridge.getUpdateStatus();
+  },
+  checkForUpdates: async (): Promise<{ ok: boolean; reason?: string } | null> => {
+    if (!bridge?.checkForUpdates) {
+      return null;
+    }
+    return bridge.checkForUpdates();
   },
   installUpdate: async (): Promise<void> => {
     if (!bridge?.installUpdate) {
