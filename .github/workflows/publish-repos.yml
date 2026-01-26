@@ -46,9 +46,14 @@ jobs:
           sudo apt-get install -y dpkg-dev apt-utils createrepo-c gnupg
 
       - name: Import signing key
-        if: ${{ secrets.MANVERSE_GPG_PRIVATE_KEY != '' }}
         run: |
-          printf '%s' "${{ secrets.MANVERSE_GPG_PRIVATE_KEY }}" | gpg --batch --import
+          if [ -z "${GPG_PRIVATE_KEY:-}" ]; then
+            echo "No GPG key provided; skipping import."
+            exit 0
+          fi
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.MANVERSE_GPG_PRIVATE_KEY }}
 
       - name: Checkout gh-pages
         uses: actions/checkout@v4
