@@ -49,6 +49,7 @@ jobs:
             desktop/dist/*.AppImage
             desktop/dist/*.deb
             desktop/dist/*.rpm
+            desktop/dist/*.yml
           fail_on_unmatched_files: false
 
       - name: Upload Windows artifacts to GitHub Release
