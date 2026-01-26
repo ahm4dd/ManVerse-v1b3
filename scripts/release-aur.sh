@@ -96,7 +96,7 @@ if [[ ! -d "$AUR_DIR" ]]; then
 fi
 
 echo "[aur] Syncing to $AUR_DIR"
-rsync -a --delete packaging/aur/ "$AUR_DIR/"
+rsync -a --delete --exclude='.git/' packaging/aur/ "$AUR_DIR/"
 
 if [[ "$PUSH_AUR" != "1" ]]; then
   echo "[aur] PUSH_AUR=1 not set; skipping git commit/push."

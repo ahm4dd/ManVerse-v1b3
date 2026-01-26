@@ -20,7 +20,8 @@
     "version:sync": "bun ./scripts/version.ts",
     "bump:packaging": "bun ./scripts/bump-packaging.ts",
     "release:checklist": "bash ./scripts/release-checklist.sh",
-    "release:aur": "bash ./scripts/release-aur.sh"
+    "release:aur": "bash ./scripts/release-aur.sh",
+    "release:all": "bash ./scripts/release-all.sh"
   },
   "devDependencies": {
     "concurrently": "^9.2.0"

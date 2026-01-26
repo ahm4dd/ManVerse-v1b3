@@ -84,6 +84,14 @@ To push automatically:
 VERSION=1.1.1 AUR_DIR=../manverse-bin PUSH_AUR=1 bun run release:aur
 ```
 
+## One-command release
+
+```bash
+VERSION=1.1.1 AUR_DIR=../manverse-bin PUSH_AUR=1 PUSH_TAG=1 bun run release:all
+```
+
+Set `SKIP_WINDOWS=1` on Linux to skip winget/scoop updates.
+
 ## Winget
 
 Templates are in `packaging/winget`. Replace placeholders with the current
