@@ -378,6 +378,10 @@ const AppContent: React.FC = () => {
     desktopApi.isAvailable &&
     updateStatus?.state === 'downloaded' &&
     !updateBannerDismissed;
+  const showUpdateAvailableBanner =
+    desktopApi.isAvailable &&
+    updateStatus?.state === 'available' &&
+    !updateBannerDismissed;
   const isLocalHost = (host: string) =>
     host === 'localhost' || host === '127.0.0.1' || host === '::1';
   const canManageRedirect =
@@ -532,6 +536,12 @@ const AppContent: React.FC = () => {
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (updateStatus?.state === 'downloaded') {
+      setUpdateBannerDismissed(false);
+    }
+  }, [updateStatus?.state]);
 
   useEffect(() => {
     if (!desktopApi.isAvailable) return;
@@ -1736,6 +1746,27 @@ const AppContent: React.FC = () => {
               </div>
           </div>
           </div>
+
+          {showUpdateAvailableBanner && (
+            <div className="border-t border-white/10 bg-white/5">
+              <div className="max-w-[1800px] mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="text-sm text-gray-200">
+                  <span className="font-semibold text-white">Update available.</span>
+                  <span className="text-gray-400 ml-2">
+                    {updateStatus?.version
+                      ? `Version ${updateStatus.version} is downloading in the background.`
+                      : 'A new version is downloading in the background.'}
+                  </span>
+                </div>
+                <button
+                  onClick={() => setUpdateBannerDismissed(true)}
+                  className="px-3 py-2 rounded-lg text-xs font-semibold text-gray-300 border border-white/10 hover:text-white hover:bg-white/5 transition"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
 
           {showUpdateBanner && (
             <div className="border-t border-white/10 bg-primary/10">

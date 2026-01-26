@@ -543,6 +543,8 @@ let updateStatus = {
   checkedAt: null,
 };
 let updateCheckInFlight = false;
+let updateCheckTimer = null;
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 function broadcastUpdateStatus() {
   BrowserWindow.getAllWindows().forEach((win) => {
@@ -558,6 +560,12 @@ function setUpdateStatus(next) {
 async function checkForUpdates(reason = 'manual') {
   if (isDev || process.env.MANVERSE_DISABLE_UPDATES === 'true') {
     return { ok: false, reason: 'disabled' };
+  }
+  if (updateStatus.state === 'downloaded') {
+    return { ok: false, reason: 'downloaded' };
+  }
+  if (updateStatus.state === 'available') {
+    return { ok: false, reason: 'available' };
   }
   if (updateCheckInFlight) {
     return { ok: false, reason: 'in-progress' };
@@ -1379,6 +1387,26 @@ async function reloadMainWindow(reason) {
   }
 }
 
+function clearUpdateTimer() {
+  if (updateCheckTimer) {
+    clearInterval(updateCheckTimer);
+    updateCheckTimer = null;
+  }
+}
+
+function scheduleUpdateChecks() {
+  clearUpdateTimer();
+  if (isDev || process.env.MANVERSE_DISABLE_UPDATES === 'true') {
+    return;
+  }
+  updateCheckTimer = setInterval(() => {
+    if (updateStatus.state === 'downloaded' || updateStatus.state === 'available') {
+      return;
+    }
+    void checkForUpdates('interval');
+  }, UPDATE_CHECK_INTERVAL_MS);
+}
+
 function initAutoUpdates() {
   if (isDev || process.env.MANVERSE_DISABLE_UPDATES === 'true') {
     return;
@@ -1388,7 +1416,11 @@ function initAutoUpdates() {
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('checking-for-update', () => {
-    setUpdateStatus({ state: 'checking', message: null });
+    setUpdateStatus({
+      state: 'checking',
+      message: null,
+      checkedAt: new Date().toISOString(),
+    });
   });
 
   autoUpdater.on('update-available', (info) => {
@@ -1440,6 +1472,7 @@ function initAutoUpdates() {
   });
 
   checkForUpdates('startup').catch(() => {});
+  scheduleUpdateChecks();
 }
 
 async function bootstrap() {
@@ -1469,6 +1502,7 @@ async function shutdownApp(exitCode = 0) {
   }
 
   const shutdownTasks = [];
+  clearUpdateTimer();
   if (uiServer) {
     shutdownTasks.push(
       new Promise((resolve) => {
