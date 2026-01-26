@@ -60,8 +60,22 @@ if [[ ${#deb_files[@]} -gt 0 ]]; then
   cp -f "${deb_files[@]}" "$DEB_REPO/pool/main/"
   dpkg-scanpackages --arch amd64 "$DEB_REPO/pool/main" /dev/null \
     > "$DEB_REPO/dists/stable/main/binary-amd64/Packages"
-  gzip -9 -f "$DEB_REPO/dists/stable/main/binary-amd64/Packages"
-  apt-ftparchive release "$DEB_REPO/dists/stable" > "$DEB_REPO/dists/stable/Release"
+  gzip -9 -c "$DEB_REPO/dists/stable/main/binary-amd64/Packages" \
+    > "$DEB_REPO/dists/stable/main/binary-amd64/Packages.gz"
+
+  release_tmp=$(mktemp)
+  apt-ftparchive release "$DEB_REPO/dists/stable" > "$release_tmp"
+  {
+    echo "Origin: ManVerse"
+    echo "Label: ManVerse"
+    echo "Suite: stable"
+    echo "Codename: stable"
+    echo "Architectures: amd64"
+    echo "Components: main"
+    echo "Description: ManVerse apt repository"
+    grep -vE '^(Origin|Label|Suite|Codename|Architectures|Components|Description):' "$release_tmp"
+  } > "$DEB_REPO/dists/stable/Release"
+  rm -f "$release_tmp"
   sign_release "$DEB_REPO/dists/stable/Release" "$DEB_REPO/dists/stable"
 else
   log "No deb packages found in $DIST_DIR."
