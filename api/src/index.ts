@@ -17,7 +17,9 @@ import syncRoutes from './routes/sync.ts';
 import anilistRoutes from './routes/anilist.ts';
 import notificationsRoutes from './routes/notifications.ts';
 import scraperRoutes from './routes/scraper.ts';
+import perfRoutes from './routes/perf.ts';
 import { ScraperService } from './services/scraper-service.ts';
+import { perfMonitor } from './services/perf-monitor.ts';
 
 const app = new OpenAPIHono<HonoEnv>({ defaultHook: openApiHook });
 const port = Number(Bun.env.PORT || 3001);
@@ -30,6 +32,46 @@ app.use('*', async (c, next) => {
 });
 
 app.use('*', corsMiddleware);
+
+const isLikelyDynamicSegment = (segment: string) => {
+  if (!segment) return false;
+  if (/^\d+$/.test(segment)) return true;
+  if (/^[0-9a-fA-F-]{16,}$/.test(segment)) return true;
+  if (/^[A-Za-z0-9_-]{24,}$/.test(segment)) return true;
+  return false;
+};
+
+const normalizePerfPath = (rawPath: string) =>
+  rawPath
+    .split('/')
+    .map((segment) => (isLikelyDynamicSegment(segment) ? ':id' : segment))
+    .join('/');
+
+app.use('/api/*', async (c, next) => {
+  const startedAt = Date.now();
+  let thrownError: unknown;
+  try {
+    await next();
+  } catch (error) {
+    thrownError = error;
+    throw error;
+  } finally {
+    const statusCode = c.res?.status ?? (thrownError ? 500 : 200);
+    const ok = !thrownError && statusCode < 500;
+    const message = thrownError instanceof Error ? thrownError.message : undefined;
+    perfMonitor.record({
+      category: 'http',
+      name: 'http.request',
+      method: c.req.method,
+      path: normalizePerfPath(c.req.path),
+      requestId: c.get('requestId'),
+      statusCode,
+      ok,
+      durationMs: Date.now() - startedAt,
+      message,
+    });
+  }
+});
 
 const healthRoute = createRoute({
   method: 'get',
@@ -95,6 +137,7 @@ app.route('/api/sync', syncRoutes);
 app.route('/api/anilist', anilistRoutes);
 app.route('/api/notifications', notificationsRoutes);
 app.route('/api/scraper', scraperRoutes);
+app.route('/api/perf', perfRoutes);
 
 app.onError(handleError);
 

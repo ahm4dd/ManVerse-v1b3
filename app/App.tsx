@@ -400,21 +400,32 @@ const AppContent: React.FC = () => {
 
   // Load User Function (Extracted for re-use)
   const loadUser = async () => {
-    const u = await anilistApi.getCurrentUser();
-    setUser(u);
-    if (u) {
-      const status = await anilistApi.getSyncStatus();
-      setSyncPending(status.pending ?? 0);
-      if ((status.pending ?? 0) > 0) {
-        void anilistApi.syncPending().then(async () => {
-          const nextStatus = await anilistApi.getSyncStatus();
-          setSyncPending(nextStatus.pending ?? 0);
-        });
+    try {
+      const u = await anilistApi.getCurrentUser();
+      setUser(u);
+      setIsVerifying(false);
+      if (!u) {
+        setSyncPending(0);
+        return;
       }
-    } else {
+      void (async () => {
+        try {
+          const status = await anilistApi.getSyncStatus();
+          setSyncPending(status.pending ?? 0);
+          if ((status.pending ?? 0) > 0) {
+            await anilistApi.syncPending();
+            const nextStatus = await anilistApi.getSyncStatus();
+            setSyncPending(nextStatus.pending ?? 0);
+          }
+        } catch {
+          // Ignore sync status fetch failures.
+        }
+      })();
+    } catch {
+      setUser(null);
       setSyncPending(0);
+      setIsVerifying(false);
     }
-    setIsVerifying(false); 
   };
 
   const refreshSyncStatus = async () => {

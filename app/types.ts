@@ -175,6 +175,45 @@ export interface ScraperQueueSnapshot {
   status: ScraperQueueStatus;
 }
 
+export type PerfEventCategory = 'http' | 'queue' | 'scraper';
+
+export interface PerfEvent {
+  id: string;
+  timestamp: number;
+  category: PerfEventCategory;
+  name: string;
+  method?: string;
+  path?: string;
+  requestId?: string;
+  provider?: ProviderType;
+  operation?: 'search' | 'details' | 'chapters' | 'chapter' | 'image';
+  ok: boolean;
+  statusCode?: number;
+  durationMs: number;
+  errorCode?: string;
+  message?: string;
+}
+
+export interface PerfSummaryBucket {
+  key: string;
+  category: PerfEventCategory;
+  count: number;
+  errors: number;
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  maxMs: number;
+  lastAt: string;
+}
+
+export interface PerfSummary {
+  updatedAt: string;
+  windowMs: number;
+  total: number;
+  buckets: PerfSummaryBucket[];
+}
+
 export interface SearchResult {
   results: Series[];
   currentPage: number;

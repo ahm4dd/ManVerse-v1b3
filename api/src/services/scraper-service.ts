@@ -44,6 +44,16 @@ interface Scraper {
 const DEFAULT_PAGE_HARD_TIMEOUT_MS = Number(Bun.env.PUPPETEER_PAGE_HARD_TIMEOUT_MS) || 120000;
 const DEFAULT_PAGE_STALE_TIMEOUT_MS = Number(Bun.env.PUPPETEER_PAGE_STALE_TIMEOUT_MS) || 180000;
 const DEFAULT_PAGE_CLOSE_TIMEOUT_MS = Number(Bun.env.PUPPETEER_PAGE_CLOSE_TIMEOUT_MS) || 2000;
+const DEFAULT_RETRY_DELAY_MS = Number(Bun.env.SCRAPER_RETRY_DELAY_MS) || 250;
+
+const TRANSIENT_ERROR_PATTERNS = [
+  /execution context was destroyed/i,
+  /attempted to use detached frame/i,
+  /target closed/i,
+  /cannot find context with specified id/i,
+  /navigation failed because browser has disconnected/i,
+  /protocol error/i,
+];
 
 function getLaunchArgs(): string[] {
   const args = [
@@ -229,8 +239,12 @@ export class ScraperService {
 
     const configuredTimeout = scraper.config.timeout ?? DEFAULT_PAGE_HARD_TIMEOUT_MS;
     const hardTimeoutMs = Math.min(
-      options?.hardTimeoutMs ?? Math.max(30000, configuredTimeout * 2),
+      options?.hardTimeoutMs ?? Math.max(15000, configuredTimeout + 5000),
       DEFAULT_PAGE_HARD_TIMEOUT_MS,
+    );
+    const effectiveTimeoutMs = Math.max(
+      5000,
+      Math.min(configuredTimeout, hardTimeoutMs - 1000),
     );
     const hardTimeoutId = setTimeout(() => {
       if (!ScraperService.activePages.has(page)) return;
@@ -317,10 +331,8 @@ export class ScraperService {
           safelyResolveRequest(request, 'continue');
         });
       }
-      if (scraper.config.timeout) {
-        page.setDefaultNavigationTimeout(scraper.config.timeout);
-        page.setDefaultTimeout(scraper.config.timeout);
-      }
+      page.setDefaultNavigationTimeout(effectiveTimeoutMs);
+      page.setDefaultTimeout(effectiveTimeoutMs);
       if (scraper.config.headers?.userAgent) {
         await page.setUserAgent(scraper.config.headers.userAgent);
       }
@@ -349,6 +361,50 @@ export class ScraperService {
     signal?: AbortSignal,
   ): Promise<T> {
     return scraperQueue.enqueue(provider, operation, run, signal);
+  }
+
+  private isRetryableError(error: unknown, operation: ScraperOperation): boolean {
+    if (operation === 'image') return false;
+    if (!error || typeof error !== 'object') return false;
+    const err = error as Error & { message?: string };
+    const message = err.message || '';
+    if (!message) return false;
+    if (/request aborted/i.test(message)) return false;
+    if (operation === 'chapter' && /no chapter images found/i.test(message)) return true;
+    return TRANSIENT_ERROR_PATTERNS.some((pattern) => pattern.test(message));
+  }
+
+  private async runQueuedWithRetry<T>(
+    provider: Provider,
+    operation: ScraperOperation,
+    run: () => Promise<T>,
+    signal?: AbortSignal,
+    maxAttempts = 2,
+  ): Promise<T> {
+    let attempt = 0;
+    let lastError: unknown;
+    const safeAttempts = Math.max(1, maxAttempts);
+
+    while (attempt < safeAttempts) {
+      attempt += 1;
+      try {
+        return await this.runQueued(provider, operation, run, signal);
+      } catch (error) {
+        lastError = error;
+        if (signal?.aborted || attempt >= safeAttempts || !this.isRetryableError(error, operation)) {
+          throw error;
+        }
+        const delayMs = Math.min(
+          1000,
+          DEFAULT_RETRY_DELAY_MS * attempt + Math.floor(Math.random() * 120),
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Scraper request failed after retries');
   }
 
   async search(
@@ -381,16 +437,21 @@ export class ScraperService {
       }
     }
     return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.search, async () => {
-      const result = await this.runQueued(
+      const result = await this.runQueuedWithRetry(
         provider,
         'search',
         () =>
           this.withPage(
             provider,
             (pageInstance, scraper) => scraper.search(false, pageInstance, query, page),
-            { blockResources: provider !== Providers.MangaFire, signal: options?.signal },
+            {
+              blockResources: provider !== Providers.MangaFire,
+              signal: options?.signal,
+              hardTimeoutMs: 20000,
+            },
           ),
         options?.signal,
+        2,
       );
       const shouldCache = ScraperService.isValidSearchResult(result);
       if (shouldCache) {
@@ -427,16 +488,21 @@ export class ScraperService {
       }
     }
     return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.details, async () => {
-      const result = await this.runQueued(
+      const result = await this.runQueuedWithRetry(
         provider,
         'details',
         () =>
           this.withPage(
             provider,
             (pageInstance, scraper) => scraper.checkManhwa(pageInstance, id),
-            { blockResources: provider !== Providers.MangaFire, signal: options?.signal },
+            {
+              blockResources: provider !== Providers.MangaFire,
+              signal: options?.signal,
+              hardTimeoutMs: 25000,
+            },
           ),
         options?.signal,
+        2,
       );
       const shouldCache = ScraperService.isValidDetails(result);
       if (shouldCache) {
@@ -466,16 +532,27 @@ export class ScraperService {
       }
     }
     return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.chapter, async () => {
-      const result = await this.runQueued(
+      const result = await this.runQueuedWithRetry(
         provider,
         'chapter',
         () =>
           this.withPage(
             provider,
-            (pageInstance, scraper) => scraper.checkManhwaChapter(pageInstance, id),
-            { blockResources: provider !== Providers.MangaFire, signal: options?.signal },
+            async (pageInstance, scraper) => {
+              const pages = await scraper.checkManhwaChapter(pageInstance, id);
+              if (provider === Providers.MangaFire && pages.length === 0) {
+                throw new Error('No chapter images found');
+              }
+              return pages;
+            },
+            {
+              blockResources: provider !== Providers.MangaFire,
+              signal: options?.signal,
+              hardTimeoutMs: provider === Providers.MangaFire ? 35000 : 25000,
+            },
           ),
         options?.signal,
+        provider === Providers.MangaFire ? 3 : 2,
       );
       if (!result.length) {
         throw new Error('No chapter images found');
@@ -507,8 +584,12 @@ export class ScraperService {
 
         const configuredTimeout = scraper.config.timeout ?? DEFAULT_PAGE_HARD_TIMEOUT_MS;
         const hardTimeoutMs = Math.min(
-          Math.max(30000, configuredTimeout * 2),
+          Math.max(20000, configuredTimeout + 5000),
           DEFAULT_PAGE_HARD_TIMEOUT_MS,
+        );
+        const effectiveTimeoutMs = Math.max(
+          5000,
+          Math.min(configuredTimeout, hardTimeoutMs - 1000),
         );
         const hardTimeoutId = setTimeout(() => {
           if (!ScraperService.activePages.has(page)) return;
@@ -540,10 +621,8 @@ export class ScraperService {
               (window as typeof window & { chrome: Record<string, unknown> }).chrome = { runtime: {} };
             }
           });
-          if (scraper.config.timeout) {
-            page.setDefaultNavigationTimeout(scraper.config.timeout);
-            page.setDefaultTimeout(scraper.config.timeout);
-          }
+          page.setDefaultNavigationTimeout(effectiveTimeoutMs);
+          page.setDefaultTimeout(effectiveTimeoutMs);
           if (scraper.config.headers?.userAgent) {
             await page.setUserAgent(scraper.config.headers.userAgent);
           }
@@ -572,7 +651,7 @@ export class ScraperService {
 
           const response = await page.goto(url, {
             waitUntil: 'networkidle2',
-            timeout: scraper.config.timeout ?? 60000,
+            timeout: effectiveTimeoutMs,
           });
 
           if (!response) {

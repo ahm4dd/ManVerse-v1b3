@@ -19,6 +19,7 @@ import type {
   ScraperOperation,
   ScraperQueueSnapshot,
   ScraperQueueLimits,
+  PerfSummary,
 } from '../types';
 import { providerOptions, providerShortLabel, Providers, type ProviderType } from '../lib/providers';
 import { rendererLogger, type RendererLogStatus } from '../lib/renderer-logger';
@@ -105,6 +106,8 @@ const Settings: React.FC<SettingsProps> = ({
   const [scraperQueueDirty, setScraperQueueDirty] = useState(false);
   const [scraperQueueBusy, setScraperQueueBusy] = useState(false);
   const [scraperQueueError, setScraperQueueError] = useState<string | null>(null);
+  const [perfSummary, setPerfSummary] = useState<PerfSummary | null>(null);
+  const [perfError, setPerfError] = useState<string | null>(null);
   const [scraperCacheProvider, setScraperCacheProvider] =
     useState<ProviderType | 'all'>('all');
   const [scraperCacheOperation, setScraperCacheOperation] =
@@ -159,10 +162,11 @@ const Settings: React.FC<SettingsProps> = ({
     setScraperLoading(true);
     setScraperError(null);
     try {
-      const [healthResult, statusResult, queueResult] = await Promise.allSettled([
+      const [healthResult, statusResult, queueResult, perfResult] = await Promise.allSettled([
         api.getScraperHealth(),
         api.getScraperLoggingStatus(),
         api.getScraperQueueSnapshot(),
+        api.getPerfSummary(15 * 60 * 1000),
       ]);
       if (healthResult.status === 'fulfilled') {
         setScraperHealth(healthResult.value);
@@ -175,6 +179,16 @@ const Settings: React.FC<SettingsProps> = ({
         if (!scraperQueueDirty) {
           setScraperQueueDraft(queueResult.value.limits);
         }
+      }
+      if (perfResult?.status === 'fulfilled') {
+        setPerfSummary(perfResult.value);
+        setPerfError(null);
+      } else if (perfResult?.status === 'rejected') {
+        setPerfError(
+          perfResult.reason instanceof Error
+            ? perfResult.reason.message
+            : 'Failed to load performance data',
+        );
       }
       if (healthResult.status === 'rejected' || statusResult.status === 'rejected') {
         const error = healthResult.status === 'rejected'
@@ -206,7 +220,7 @@ const Settings: React.FC<SettingsProps> = ({
     } finally {
       setScraperLoading(false);
     }
-  }, []);
+  }, [scraperQueueDirty]);
 
   const handleToggleScraperLogging = async () => {
     if (!scraperLoggingStatus) return;
@@ -1626,6 +1640,46 @@ const Settings: React.FC<SettingsProps> = ({
                   {formatDuration(health.avgDurationMs)}
                 </div>
               </div>
+            </div>
+          )}
+
+          {perfSummary && (
+            <div className="mt-6 rounded-2xl border border-white/10 bg-surfaceHighlight/40 p-4">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-semibold text-white">Latency observability (last 15 min)</div>
+                <div className="text-[11px] text-gray-500">{perfSummary.total} events</div>
+              </div>
+              {perfError && (
+                <div className="mt-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                  {perfError}
+                </div>
+              )}
+              <div className="mt-3 space-y-2">
+                {perfSummary.buckets.slice(0, 8).map((bucket) => (
+                  <div
+                    key={`${bucket.key}-${bucket.lastAt}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-surface px-3 py-2 text-xs"
+                  >
+                    <div className="font-medium text-gray-200">{bucket.key}</div>
+                    <div className="flex flex-wrap items-center gap-3 text-gray-400">
+                      <span>Count {bucket.count}</span>
+                      <span>Err {formatPercent(bucket.errors, bucket.count)}</span>
+                      <span>P95 {formatDuration(bucket.p95Ms)}</span>
+                      <span>P99 {formatDuration(bucket.p99Ms)}</span>
+                    </div>
+                  </div>
+                ))}
+                {perfSummary.buckets.length === 0 && (
+                  <div className="text-xs text-gray-500">
+                    No performance events yet. Trigger search/details/chapter requests.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+          {perfError && !perfSummary && (
+            <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+              {perfError}
             </div>
           )}
         </div>

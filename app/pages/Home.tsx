@@ -112,6 +112,7 @@ const Home: React.FC<HomeProps> = ({
   const PREFETCH_TTL_MS = 12 * 60 * 60 * 1000;
   const ACTIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
   const HOME_STATE_KEY = 'manverse_home_state_v2';
+  const SEARCH_DEBOUNCE_MS = 350;
   const scrollYRef = useRef(0);
   const restoredSearchKeyRef = useRef<string | null>(null);
   const isPhoneLayout = useMediaQuery('(max-width: 768px)');
@@ -324,6 +325,7 @@ const Home: React.FC<HomeProps> = ({
 
   useEffect(() => {
     if (continueReading.length === 0 || isDiscoveryMode) return;
+    let cancelled = false;
 
     const now = Date.now();
     const freshItems = continueReading.filter((item) => now - item.timestamp <= ACTIVE_WINDOW_MS);
@@ -345,6 +347,7 @@ const Home: React.FC<HomeProps> = ({
 
     const warmCache = async () => {
       for (const item of sorted) {
+        if (cancelled) return;
         const provider = isProviderSource(item.source) ? item.source : Providers.AsuraScans;
         const key = item.anilistId
           ? `anilist:${item.anilistId}`
@@ -366,7 +369,14 @@ const Home: React.FC<HomeProps> = ({
       }
     };
 
-    void warmCache();
+    const timer = window.setTimeout(() => {
+      void warmCache();
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [continueReading, isDiscoveryMode]);
 
   // Update drag constraints when history changes
@@ -431,7 +441,7 @@ const Home: React.FC<HomeProps> = ({
         setSearchPage(1);
         setSearchHasMore(true);
         handleGlobalSearch(1, false);
-     }, 900);
+     }, SEARCH_DEBOUNCE_MS);
 
      return () => clearTimeout(timer);
   }, [searchContextKey, isDiscoveryMode, homeHydrated]);

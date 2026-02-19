@@ -23,6 +23,7 @@ export class AniListService {
   private cache = new MemoryCache();
   private userClients = new Map<string, AniListClient>();
   private userCacheTtl = {
+    currentUser: 60,
     library: 60,
     stats: 120,
     activity: 60,
@@ -72,8 +73,11 @@ export class AniListService {
   }
 
   async getCurrentUser(token: AuthToken) {
-    const client = AniListClient.create({ token });
-    return client.getCurrentUser();
+    const accessToken = token.accessToken;
+    const key = `user:${accessToken}:me`;
+    return this.cached(key, this.userCacheTtl.currentUser, () =>
+      this.getClientWithToken(accessToken).getCurrentUser(),
+    );
   }
 
   async getUserStats(userId: number, accessToken: string) {

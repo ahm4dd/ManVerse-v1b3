@@ -8,6 +8,9 @@ import {
   ScraperLogBundle,
   ScraperQueueSnapshot,
   ScraperQueueLimits,
+  PerfSummary,
+  PerfEvent,
+  PerfEventCategory,
 } from '../types';
 import { anilistApi, SearchFilters } from './anilist';
 import { apiRequest, getApiUrl, getStoredToken } from './api-client';
@@ -756,6 +759,37 @@ export const api = {
 
   clearScraperLoggingBuffer: async (): Promise<{ cleared: boolean }> => {
     return apiRequest<{ cleared: boolean }>('/api/scraper/logging/clear', {
+      method: 'POST',
+      skipAuth: true,
+    });
+  },
+
+  getPerfSummary: async (windowMs?: number): Promise<PerfSummary> => {
+    const query = windowMs ? `?windowMs=${windowMs}` : '';
+    return apiRequest<PerfSummary>(`/api/perf/summary${query}`, { skipAuth: true });
+  },
+
+  getPerfEvents: async (options?: {
+    limit?: number;
+    category?: PerfEventCategory;
+    provider?: ProviderType;
+    operation?: 'search' | 'details' | 'chapters' | 'chapter' | 'image';
+    windowMs?: number;
+  }): Promise<PerfEvent[]> => {
+    const params = new URLSearchParams();
+    if (options?.limit) params.set('limit', String(options.limit));
+    if (options?.category) params.set('category', options.category);
+    if (options?.provider) params.set('provider', options.provider);
+    if (options?.operation) params.set('operation', options.operation);
+    if (options?.windowMs) params.set('windowMs', String(options.windowMs));
+    const query = params.toString();
+    return apiRequest<PerfEvent[]>(`/api/perf/events${query ? `?${query}` : ''}`, {
+      skipAuth: true,
+    });
+  },
+
+  clearPerfBuffer: async (): Promise<{ cleared: number }> => {
+    return apiRequest<{ cleared: number }>('/api/perf/clear', {
       method: 'POST',
       skipAuth: true,
     });

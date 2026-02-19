@@ -181,13 +181,59 @@ const Reader: React.FC<ReaderProps> = ({
   const activeChapterRef = useRef<HTMLButtonElement | null>(null);
   const prefetchedChaptersRef = useRef<Record<string, number>>({});
 
+  const parseChapterNumber = (value?: string | number) => {
+    if (value === undefined || value === null) return null;
+    if (typeof value === "number") return Number.isFinite(value) ? value : null;
+    const cleaned = value.replace(/[^0-9.]/g, "");
+    if (!cleaned) return null;
+    const parsed = Number.parseFloat(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+
+  const decodeChapterId = (value?: string) => {
+    if (!value) return "";
+    try {
+      const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+      const padding = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
+      const decoded = atob(`${normalized}${padding}`);
+      return decoded;
+    } catch {
+      return "";
+    }
+  };
+
   // Calculate Navigation
-  const currentChapterIndex =
-    chapterList.length > 0
-      ? chapterList.findIndex((c) => c.id === readerData.chapterId)
-      : -1;
+  const currentChapterIndex = useMemo(() => {
+    if (chapterList.length === 0) return -1;
+
+    const byId = chapterList.findIndex((chapter) => chapter.id === readerData.chapterId);
+    if (byId >= 0) return byId;
+
+    const decodedCurrentId = decodeChapterId(readerData.chapterId);
+    if (decodedCurrentId) {
+      const byDecoded = chapterList.findIndex(
+        (chapter) => decodeChapterId(chapter.id) === decodedCurrentId,
+      );
+      if (byDecoded >= 0) return byDecoded;
+    }
+
+    const targetNumber = parseChapterNumber(readerData.chapterNumber);
+    if (targetNumber !== null) {
+      const byNumber = chapterList.findIndex((chapter) => {
+        const candidate = parseChapterNumber(chapter.number);
+        return candidate !== null && Math.abs(candidate - targetNumber) < 0.01;
+      });
+      if (byNumber >= 0) return byNumber;
+    }
+
+    return -1;
+  }, [chapterList, readerData.chapterId, readerData.chapterNumber]);
   const currentChapter =
     currentChapterIndex !== -1 ? chapterList[currentChapterIndex] : null;
+  const currentChapterLabel =
+    currentChapter?.number ??
+    (readerData.chapterNumber !== undefined ? String(readerData.chapterNumber) : null);
+  const activeChapterId = currentChapter?.id || readerData.chapterId;
   const historyKey = readerData.anilistId ?? readerData.seriesId;
   const historyMatch = {
     seriesId: historyKey,
@@ -329,6 +375,8 @@ const Reader: React.FC<ReaderProps> = ({
     readerData.providerSeriesId,
     readerData.anilistId,
     readerData.seriesId,
+    readerData.source,
+    resolvedSource,
   ]);
 
   // Initial Load and Resume Position
@@ -937,8 +985,8 @@ const Reader: React.FC<ReaderProps> = ({
 
           <div className="relative flex-1 max-w-xs">
             <div className="mb-2 text-center text-[11px] uppercase tracking-wider text-gray-500">
-              {currentChapter
-                ? `Current: Ch ${currentChapter.number} of ${chapterList.length}`
+              {currentChapterLabel
+                ? `Current: Ch ${currentChapterLabel} of ${chapterList.length || "--"}`
                 : "Current: --"}
             </div>
             {showProviderBadge && activeProvider && providerBadgeLabel && (
@@ -957,9 +1005,7 @@ const Reader: React.FC<ReaderProps> = ({
               className="w-full flex items-center justify-center gap-2 bg-surfaceHighlight hover:bg-white/10 border border-white/10 text-white font-medium py-3 px-4 rounded-xl transition-all active:scale-95"
             >
               <span className="truncate max-w-[150px] sm:max-w-[200px]">
-                {currentChapter
-                  ? `Chapter ${currentChapter.number}`
-                  : "Select Chapter"}
+                {currentChapterLabel ? `Chapter ${currentChapterLabel}` : "Select Chapter"}
               </span>
               <ChevronDown
                 className={`w-4 h-4 transition-transform duration-300 ${
@@ -1006,7 +1052,7 @@ const Reader: React.FC<ReaderProps> = ({
                       {chaptersToRender.length > 0 ? (
                         chaptersToRender.map((ch) => {
                           const isRead = readChapters.has(ch.id);
-                          const isCurrent = ch.id === readerData.chapterId;
+                          const isCurrent = ch.id === activeChapterId;
                           return (
                             <button
                               key={ch.id}

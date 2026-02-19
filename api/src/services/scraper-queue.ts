@@ -1,5 +1,6 @@
 import { Providers } from '@manverse/core';
 import crypto from 'node:crypto';
+import { perfMonitor } from './perf-monitor.ts';
 
 export type Provider = (typeof Providers)[keyof typeof Providers];
 export type ScraperOperation = 'search' | 'details' | 'chapters' | 'chapter' | 'image';
@@ -35,11 +36,11 @@ export type ScraperQueueSnapshot = {
   status: ScraperQueueStatus;
 };
 
-const DEFAULT_GLOBAL_LIMIT = 6;
+const DEFAULT_GLOBAL_LIMIT = 4;
 const DEFAULT_PROVIDER_LIMITS: Record<Provider, number> = {
-  [Providers.AsuraScans]: 3,
-  [Providers.MangaGG]: 3,
-  [Providers.MangaFire]: 2,
+  [Providers.AsuraScans]: 2,
+  [Providers.MangaGG]: 1,
+  [Providers.MangaFire]: 1,
   [Providers.Toonily]: 2,
 };
 
@@ -60,6 +61,8 @@ type QueueTask<T> = {
   abortHandler?: () => void;
   started?: boolean;
 };
+
+const isHighPriorityOperation = (operation: ScraperOperation) => operation !== 'image';
 
 class ScraperQueue {
   private enabled = true;
@@ -203,6 +206,16 @@ class ScraperQueue {
     }
   }
 
+  private shiftNextTask(queue: QueueTask<unknown>[]): QueueTask<unknown> | undefined {
+    if (queue.length === 0) return undefined;
+    const prioritizedIndex = queue.findIndex((task) => isHighPriorityOperation(task.operation));
+    if (prioritizedIndex <= 0) {
+      return queue.shift();
+    }
+    const [task] = queue.splice(prioritizedIndex, 1);
+    return task;
+  }
+
   private scheduleDrain() {
     if (this.draining) return;
     this.draining = true;
@@ -220,7 +233,7 @@ class ScraperQueue {
       for (const provider of providers) {
         const queue = this.getQueue(provider);
         while (queue.length) {
-          const task = queue.shift();
+          const task = this.shiftNextTask(queue);
           if (!task) break;
           if (task.signal?.aborted) {
             task.reject(new Error('Request aborted'));
@@ -244,7 +257,7 @@ class ScraperQueue {
         const limit = this.getProviderLimit(provider);
         if (active >= limit) continue;
 
-        const task = queue.shift();
+        const task = this.shiftNextTask(queue);
         if (!task) continue;
         if (task.signal?.aborted) {
           task.reject(new Error('Request aborted'));
@@ -263,15 +276,43 @@ class ScraperQueue {
     if (task.signal && task.abortHandler) {
       task.signal.removeEventListener('abort', task.abortHandler);
     }
+    const queueWaitMs = Math.max(0, Date.now() - task.enqueuedAt);
+    perfMonitor.record({
+      category: 'queue',
+      name: 'scraper.queue.wait',
+      provider: task.provider,
+      operation: task.operation,
+      requestId: task.id,
+      ok: true,
+      durationMs: queueWaitMs,
+    });
+
     this.activeGlobal += 1;
     const active = this.activeByProvider.get(task.provider) ?? 0;
     this.activeByProvider.set(task.provider, active + 1);
+    const startedAt = Date.now();
+    let failed = false;
+    let errorMessage: string | undefined;
 
     Promise.resolve()
       .then(() => task.run())
       .then((value) => task.resolve(value))
-      .catch((error) => task.reject(error))
+      .catch((error) => {
+        failed = true;
+        errorMessage = error instanceof Error ? error.message : String(error);
+        task.reject(error);
+      })
       .finally(() => {
+        perfMonitor.record({
+          category: 'scraper',
+          name: 'scraper.task.exec',
+          provider: task.provider,
+          operation: task.operation,
+          requestId: task.id,
+          ok: !failed,
+          durationMs: Date.now() - startedAt,
+          message: failed ? errorMessage : undefined,
+        });
         this.activeGlobal = Math.max(0, this.activeGlobal - 1);
         const current = this.activeByProvider.get(task.provider) ?? 1;
         this.activeByProvider.set(task.provider, Math.max(0, current - 1));

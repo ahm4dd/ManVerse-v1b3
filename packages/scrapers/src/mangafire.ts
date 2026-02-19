@@ -878,7 +878,7 @@ export default class MangaFireScraper implements IScraper {
 
   async checkManhwaChapter(page: Page, url: string): Promise<ManhwaChapter> {
     const baseRoot = this.normalizedBaseRoot();
-    const maxWaitMs = Math.min(12000, this.config.timeout);
+    const maxWaitMs = Math.min(10000, this.config.timeout);
     const navTimeout = Math.min(3500, this.config.timeout);
     const domWaitMs = Math.min(600, maxWaitMs);
     const maxAttempts = 2;
@@ -1087,7 +1087,11 @@ export default class MangaFireScraper implements IScraper {
       return cookieHeader;
     };
 
-    const fetchImagesFromAjax = async (ajaxUrl: string, cookies?: string) => {
+    const fetchImagesFromAjax = async (
+      ajaxUrl: string,
+      cookies?: string,
+      timeoutMs = Math.min(3500, this.config.timeout),
+    ) => {
       const response = await this.fetchWithTimeout(
         ajaxUrl,
         {
@@ -1096,7 +1100,7 @@ export default class MangaFireScraper implements IScraper {
             ...(cookies ? { Cookie: cookies } : {}),
           }),
         },
-        Math.min(3500, this.config.timeout),
+        timeoutMs,
       );
       if (!response.ok) return null;
       const text = await response.text();
@@ -1112,35 +1116,19 @@ export default class MangaFireScraper implements IScraper {
       return { images: cleanedImages, pages: nextPages };
     };
 
-    const fetchImagesFromAjaxInPage = async (ajaxUrl: string) => {
-      try {
-        const payload = await page.evaluate(async (targetUrl) => {
-          try {
-            const response = await fetch(targetUrl, {
-              credentials: 'include',
-              headers: { 'X-Requested-With': 'XMLHttpRequest' },
-            });
-            const text = await response.text();
-            return { ok: response.ok, text };
-          } catch {
-            return { ok: false, text: '' };
-          }
-        }, ajaxUrl);
-        if (!payload?.ok || !payload.text) return null;
-        let parsed: any = null;
-        try {
-          parsed = JSON.parse(payload.text);
-        } catch {
-          parsed = payload.text;
-        }
-        const { nextImages, nextPages } = extractImagesFromPayload(parsed);
-        const cleanedImages = sanitizeChapterImages(nextImages);
-        if (cleanedImages.length < minimumImageCount) return null;
-        return { images: cleanedImages, pages: nextPages };
-      } catch {
-        return null;
+    const cachedAjaxUrl = this.cache.get<string>(`chapter-ajax:${url}`);
+    if (cachedAjaxUrl) {
+      const cachedCookies = await ensureCookieHeader();
+      const cachedAjaxResult = await fetchImagesFromAjax(
+        cachedAjaxUrl,
+        cachedCookies,
+        Math.min(2200, this.config.timeout),
+      );
+      if (cachedAjaxResult?.images.length) {
+        return buildChapterResult(cachedAjaxResult.images);
       }
-    };
+      this.cache.delete(`chapter-ajax:${url}`);
+    }
 
     let resolveResponse: ((value: { images: string[]; pages: number[] } | null) => void) | null =
       null;
@@ -1471,21 +1459,6 @@ export default class MangaFireScraper implements IScraper {
       candidate.length >= minimumImageCount || attemptIndex >= maxAttempts - 1;
 
     let images: string[] = [];
-    const directAjaxUrl = await this.captureChapterAjaxUrl(
-      page,
-      url,
-      Math.min(8000, this.config.timeout),
-      blockedResourceTypes,
-      blockedHosts,
-      false,
-    );
-    if (directAjaxUrl) {
-      const directCookies = await ensureCookieHeader();
-      const directAjaxResult = await fetchImagesFromAjax(directAjaxUrl, directCookies);
-      if (directAjaxResult?.images.length) {
-        return buildChapterResult(directAjaxResult.images);
-      }
-    }
     for (let attempt = 0; attempt < maxAttempts && images.length === 0; attempt += 1) {
       capturedAjaxUrl = '';
       const requestWaitMs = attempt === 0 ? Math.min(5200, maxWaitMs) : Math.min(8000, maxWaitMs);
