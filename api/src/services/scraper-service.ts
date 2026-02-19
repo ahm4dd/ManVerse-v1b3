@@ -8,7 +8,7 @@ import {
   toonilyConfig,
   type ScraperConfig,
 } from '@manverse/scrapers';
-import puppeteer, { type Browser, type Page } from 'puppeteer';
+import puppeteer, { type Browser, type Page, type HTTPRequest } from 'puppeteer';
 import { MemoryCache } from '../utils/cache.ts';
 import { scraperQueue, type ScraperOperation } from './scraper-queue.ts';
 
@@ -281,18 +281,40 @@ export class ScraperService {
       });
       await page.setBypassCSP(true);
       if (options?.blockResources) {
+        const safelyResolveRequest = (
+          request: HTTPRequest,
+          action: 'continue' | 'abort',
+        ) => {
+          try {
+            if (request.isInterceptResolutionHandled()) {
+              return;
+            }
+            const state = request.interceptResolutionState();
+            if (state?.action === 'already-handled' || state?.action === 'disabled') {
+              return;
+            }
+            const pending = action === 'abort' ? request.abort() : request.continue();
+            if (pending && typeof pending.catch === 'function') {
+              pending.catch(() => {
+                // Ignore late interception races.
+              });
+            }
+          } catch {
+            // Ignore interception races.
+          }
+        };
         await page.setRequestInterception(true);
         page.on('request', (request) => {
           const type = request.resourceType();
           if (type === 'image' && options.allowImages) {
-            request.continue();
+            safelyResolveRequest(request, 'continue');
             return;
           }
           if (BLOCKED_RESOURCE_TYPES.has(type)) {
-            request.abort();
+            safelyResolveRequest(request, 'abort');
             return;
           }
-          request.continue();
+          safelyResolveRequest(request, 'continue');
         });
       }
       if (scraper.config.timeout) {

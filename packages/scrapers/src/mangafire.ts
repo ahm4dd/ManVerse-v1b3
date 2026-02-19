@@ -1273,6 +1273,26 @@ export default class MangaFireScraper implements IScraper {
       return !(await containsOfflineMessage());
     };
 
+    const safelyResolveRequest = (request: HTTPRequest, action: 'continue' | 'abort') => {
+      try {
+        if (request.isInterceptResolutionHandled()) {
+          return;
+        }
+        const state = request.interceptResolutionState();
+        if (state?.action === 'already-handled' || state?.action === 'disabled') {
+          return;
+        }
+        const pending = action === 'abort' ? request.abort() : request.continue();
+        if (pending && typeof pending.catch === 'function') {
+          pending.catch(() => {
+            // Ignore late interception races.
+          });
+        }
+      } catch {
+        // Ignore interception races.
+      }
+    };
+
     const requestListener = (request: HTTPRequest) => {
       if (!interceptionEnabled) {
         return;
@@ -1304,10 +1324,10 @@ export default class MangaFireScraper implements IScraper {
         shouldAbort = true;
       }
       if (shouldAbort) {
-        request.abort();
+        safelyResolveRequest(request, 'abort');
         return;
       }
-      request.continue();
+      safelyResolveRequest(request, 'continue');
     };
 
     page.on('response', responseHandler);

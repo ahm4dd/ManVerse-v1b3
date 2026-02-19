@@ -87,6 +87,9 @@ let mainWindow = null;
 let isShuttingDown = false;
 let allowBackgroundClose = false;
 let apiRestarting = false;
+let apiAutoRestartTimer = null;
+let apiStartedAtMs = 0;
+let apiConsecutiveFailures = 0;
 let isMaximized = false;
 let pendingAuthToken = null;
 
@@ -807,6 +810,8 @@ function getSettings() {
 }
 
 async function restartApiProcess() {
+  clearApiAutoRestartTimer();
+  apiConsecutiveFailures = 0;
   if (apiProcess) {
     apiRestarting = true;
     await killProcessTree(apiProcess, 'API');
@@ -986,7 +991,52 @@ function killProcessTree(child, label) {
   });
 }
 
+function clearApiAutoRestartTimer() {
+  if (apiAutoRestartTimer) {
+    clearTimeout(apiAutoRestartTimer);
+    apiAutoRestartTimer = null;
+  }
+}
+
+function scheduleApiAutoRestart(code, signal) {
+  if (app.isQuitting || isShuttingDown || apiRestarting) {
+    return;
+  }
+
+  const uptimeMs = apiStartedAtMs ? Date.now() - apiStartedAtMs : 0;
+  if (uptimeMs > 60_000) {
+    apiConsecutiveFailures = 0;
+  }
+  apiConsecutiveFailures += 1;
+
+  const restartInMs = Math.min(
+    30_000,
+    1000 * Math.pow(2, Math.max(0, Math.min(apiConsecutiveFailures - 1, 5))),
+  );
+  clearApiAutoRestartTimer();
+  logDesktop('api.autorestart.scheduled', {
+    code: code ?? null,
+    signal: signal ?? null,
+    uptimeMs,
+    apiConsecutiveFailures,
+    restartInMs,
+  });
+
+  apiAutoRestartTimer = setTimeout(() => {
+    if (app.isQuitting || isShuttingDown || apiRestarting) {
+      return;
+    }
+    logDesktop('api.autorestart.start', { apiConsecutiveFailures });
+    startApi();
+  }, restartInMs);
+}
+
 function startApi() {
+  if (apiProcess && apiProcess.exitCode == null) {
+    return;
+  }
+  clearApiAutoRestartTimer();
+  apiStartedAtMs = Date.now();
   const apiDir = path.join(resourcesDir, 'api');
   const args = isDev ? ['run', 'dev'] : ['src/index.ts'];
   const bunDir = path.dirname(bunPath);
@@ -1033,12 +1083,10 @@ function startApi() {
     apiProcess.stderr.pipe(apiLogStream);
   }
 
-  apiProcess.on('exit', (code) => {
+  apiProcess.on('exit', (code, signal) => {
+    apiProcess = null;
     if (!app.isQuitting && !apiRestarting) {
-      dialog.showErrorBox(
-        'ManVerse API stopped',
-        `The API process exited with code ${code ?? 'unknown'}. Check api.log in your app data folder.`,
-      );
+      scheduleApiAutoRestart(code, signal);
     }
   });
 }
@@ -1503,6 +1551,7 @@ async function shutdownApp(exitCode = 0) {
 
   const shutdownTasks = [];
   clearUpdateTimer();
+  clearApiAutoRestartTimer();
   if (uiServer) {
     shutdownTasks.push(
       new Promise((resolve) => {
