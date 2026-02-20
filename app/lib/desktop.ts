@@ -118,7 +118,11 @@ type DesktopBridge = {
   checkLanHealth?: (payload: { host?: string | null }) => Promise<LanHealth>;
 };
 
-const bridge = typeof window !== 'undefined' ? (window as any).manverse : null;
+type WindowWithManverseBridge = Window & { manverse?: DesktopBridge };
+
+const bridge = typeof window !== 'undefined'
+  ? (window as WindowWithManverseBridge).manverse
+  : null;
 
 export const desktopApi = {
   isAvailable: Boolean(bridge?.getSettings && bridge?.updateSetting),

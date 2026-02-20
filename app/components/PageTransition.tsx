@@ -1,5 +1,6 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
+import { getPageTransitionMotion } from '../lib/motion';
 
 interface PageTransitionProps {
   children: React.ReactNode;
@@ -7,15 +8,15 @@ interface PageTransitionProps {
 }
 
 const PageTransition: React.FC<PageTransitionProps> = ({ children, className }) => {
+  const reducedMotion = useReducedMotion();
+  const motionConfig = getPageTransitionMotion(Boolean(reducedMotion));
+
   return (
     <motion.div
-      initial={{ opacity: 0, y: 15, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: -15, scale: 0.98 }}
-      transition={{ 
-        duration: 0.4, 
-        ease: [0.22, 1, 0.36, 1], // Custom cubic-bezier for a "Apple-like" smooth feel
-      }}
+      initial={motionConfig.initial}
+      animate={motionConfig.animate}
+      exit={motionConfig.exit}
+      transition={motionConfig.transition}
       className={className}
     >
       {children}

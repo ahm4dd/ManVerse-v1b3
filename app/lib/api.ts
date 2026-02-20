@@ -18,6 +18,7 @@ import {
   Providers,
   type ProviderType,
   type Source,
+  isProviderSource,
   providerApiSource,
   providerBaseUrl,
   providerReferer,
@@ -664,6 +665,7 @@ export const api = {
     } else {
       try {
         if (!query.trim()) return [];
+        if (!isProviderSource(source)) return [];
         return await api.searchProviderSeries(query, source, page);
       } catch (e) {
         console.warn('Provider search failed', e);
@@ -687,7 +689,7 @@ export const api = {
       return await anilistApi.getDetails(parseInt(id));
     }
 
-    const provider = source === 'AniList' ? Providers.AsuraScans : source;
+    const provider = isProviderSource(source) ? source : Providers.AsuraScans;
     const cacheKey = providerDetailsCacheKey(provider, id);
     const cached = providerDetailsCache.get(cacheKey);
     if (!options?.refresh && cached) {

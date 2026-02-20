@@ -1,14 +1,28 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { anilistApi } from '../lib/anilist';
 import { Notification } from '../types';
 import { desktopApi, type NotifierEvent } from '../lib/desktop';
 
 interface NotificationsMenuProps {
   onClose: () => void;
-  user?: any;
+  user?: { id?: number } | null;
 }
 
+type AniListNotificationItem = {
+  id: string | number;
+  type?: string;
+  message?: string;
+  createdAt?: number;
+  user?: {
+    name?: string;
+    avatar?: {
+      medium?: string;
+    };
+  };
+};
+
 const NotificationsMenu: React.FC<NotificationsMenuProps> = ({ onClose, user }) => {
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const [activeTab, setActiveTab] = useState<'app' | 'user'>('user');
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [systemNotifications, setSystemNotifications] = useState<Notification[]>([]);
@@ -70,14 +84,14 @@ const NotificationsMenu: React.FC<NotificationsMenuProps> = ({ onClose, user }) 
     const load = async () => {
       setLoading(true);
       if (user) {
-        const data = await anilistApi.getNotifications();
+        const data = (await anilistApi.getNotifications()) as AniListNotificationItem[];
         // Transform AniList notifications to our simple type
-        const mapped = data.map((n: any) => ({
+        const mapped = data.map((n) => ({
           id: n.id,
           type: 'ANILIST_ACTIVITY',
           title: n.type === 'FOLLOWING' ? 'New Follower' : 'Activity',
-          message: n.message || `${n.user.name} interacted with you.`,
-          time: new Date(n.createdAt * 1000).toLocaleDateString(),
+          message: n.message || `${n.user?.name || 'Someone'} interacted with you.`,
+          time: n.createdAt ? new Date(n.createdAt * 1000).toLocaleDateString() : 'Recently',
           read: true,
           image: n.user?.avatar?.medium
         }));
@@ -112,10 +126,27 @@ const NotificationsMenu: React.FC<NotificationsMenuProps> = ({ onClose, user }) 
 
   const displayList = activeTab === 'app' ? systemNotifications : notifications;
 
+  useEffect(() => {
+    panelRef.current?.focus();
+  }, []);
+
+  const handlePanelKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    onClose();
+  };
+
   return (
     <>
-      <div className="fixed inset-0 z-10" onClick={onClose} />
-      <div className="absolute right-0 mt-3 w-80 md:w-96 bg-surface border border-white/10 rounded-2xl shadow-2xl z-20 overflow-hidden ring-1 ring-black/50 animate-fade-in flex flex-col max-h-[500px]">
+      <div className="fixed inset-0 z-10" onClick={onClose} aria-hidden="true" />
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-label="Notifications"
+        tabIndex={-1}
+        onKeyDown={handlePanelKeyDown}
+        className="absolute right-0 mt-3 w-80 md:w-96 bg-surface border border-white/10 rounded-2xl shadow-2xl z-20 overflow-hidden ring-1 ring-black/50 animate-fade-in flex flex-col max-h-[500px]"
+      >
         
         {/* Header Tabs */}
         <div className="flex border-b border-white/10">

@@ -15,6 +15,7 @@ import { useMediaQuery } from "../lib/useMediaQuery";
 import { getProviderErrorInfo, type ProviderErrorInfo } from "../lib/provider-status";
 import { useScraperStatus } from "../lib/useScraperStatus";
 import { deriveProviderHealth } from "../lib/provider-health";
+import type { View } from "../lib/navigation";
 import {
   ChevronLeft,
   ChevronRight,
@@ -39,8 +40,19 @@ interface ReaderProps {
     seriesStatus?: string;
   };
   onBack: () => void;
-  onNavigate: (view: string, data?: any, options?: { replace?: boolean }) => void;
+  onNavigate: (view: View, data?: unknown, options?: { replace?: boolean }) => void;
 }
+
+const MAX_WIDTH_OPTIONS = ["100%", "75%", "50%"] as const;
+type ReaderMaxWidth = (typeof MAX_WIDTH_OPTIONS)[number];
+const PAGE_GAP_OPTIONS = ["0px", "8px", "24px"] as const;
+type ReaderPageGap = (typeof PAGE_GAP_OPTIONS)[number];
+
+const isReaderMaxWidth = (value: string): value is ReaderMaxWidth =>
+  MAX_WIDTH_OPTIONS.includes(value as ReaderMaxWidth);
+
+const isReaderPageGap = (value: string): value is ReaderPageGap =>
+  PAGE_GAP_OPTIONS.includes(value as ReaderPageGap);
 
 // Custom Gear Icon for Reader settings
 const GearIcon = ({ className }: { className?: string }) => (
@@ -113,16 +125,22 @@ const Reader: React.FC<ReaderProps> = ({
   );
 
   // Settings (Persisted)
-  const [maxWidth, setMaxWidth] = useState<"100%" | "75%" | "50%">(() => {
+  const [maxWidth, setMaxWidth] = useState<ReaderMaxWidth>(() => {
     if (typeof window !== "undefined") {
-      return (localStorage.getItem("reader_maxWidth") as any) || "50%";
+      const stored = localStorage.getItem("reader_maxWidth");
+      if (stored && isReaderMaxWidth(stored)) {
+        return stored;
+      }
     }
     return "50%";
   });
 
-  const [pageGap, setPageGap] = useState<"0px" | "8px" | "24px">(() => {
+  const [pageGap, setPageGap] = useState<ReaderPageGap>(() => {
     if (typeof window !== "undefined") {
-      return (localStorage.getItem("reader_pageGap") as any) || "0px";
+      const stored = localStorage.getItem("reader_pageGap");
+      if (stored && isReaderPageGap(stored)) {
+        return stored;
+      }
     }
     return "0px";
   });
@@ -824,10 +842,10 @@ const Reader: React.FC<ReaderProps> = ({
                   Image Width
                 </label>
                 <div className="flex bg-surfaceHighlight rounded-lg p-1 border border-white/5">
-                  {["100%", "75%", "50%"].map((w) => (
+                  {MAX_WIDTH_OPTIONS.map((w) => (
                     <button
                       key={w}
-                      onClick={() => setMaxWidth(w as any)}
+                      onClick={() => setMaxWidth(w)}
                       className={`flex-1 py-1.5 text-xs font-bold rounded-md transition-all ${
                         maxWidth === w
                           ? "bg-primary text-white shadow-sm"
@@ -844,10 +862,10 @@ const Reader: React.FC<ReaderProps> = ({
                   Page Gap
                 </label>
                 <div className="flex bg-surfaceHighlight rounded-lg p-1 border border-white/5">
-                  {["0px", "8px", "24px"].map((g) => (
+                  {PAGE_GAP_OPTIONS.map((g) => (
                     <button
                       key={g}
-                      onClick={() => setPageGap(g as any)}
+                      onClick={() => setPageGap(g)}
                       className={`flex-1 py-1.5 text-xs font-bold rounded-md transition-all ${
                         pageGap === g
                           ? "bg-primary text-white shadow-sm"

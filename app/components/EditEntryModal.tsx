@@ -3,9 +3,30 @@ import { anilistApi } from '../lib/anilist';
 import { XIcon, StarIcon } from './Icons';
 import { motion } from 'framer-motion';
 
+type EditableEntry = {
+  status?: string | null;
+  score?: number | null;
+  progress?: number | null;
+  notes?: string | null;
+};
+
+type EditableMedia = {
+  id: number;
+  status?: string | null;
+  chapters?: number | null;
+  bannerImage?: string | null;
+  coverImage: {
+    extraLarge?: string | null;
+  };
+  title: {
+    english?: string | null;
+    romaji?: string | null;
+  };
+};
+
 interface EditEntryModalProps {
-  entry: any; // MediaListEntry object from AniList
-  media: any; // Series info
+  entry: EditableEntry; // MediaListEntry object from AniList
+  media: EditableMedia; // Series info
   onClose: () => void;
   onUpdate: () => void;
 }
@@ -33,7 +54,7 @@ const EditEntryModal: React.FC<EditEntryModalProps> = ({ entry, media, onClose, 
     }
   };
 
-  const banner = media.bannerImage || media.coverImage.extraLarge;
+  const banner = media.bannerImage || media.coverImage.extraLarge || '';
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
@@ -51,7 +72,7 @@ const EditEntryModal: React.FC<EditEntryModalProps> = ({ entry, media, onClose, 
           <div className="absolute inset-0 bg-gradient-to-t from-[#151515] to-transparent" />
           
           <div className="absolute bottom-6 left-6 flex items-end gap-5">
-             <img src={media.coverImage.extraLarge} className="w-24 h-36 rounded-lg shadow-xl object-cover border-2 border-[#151515]" />
+             <img src={media.coverImage.extraLarge || '/logo.png'} className="w-24 h-36 rounded-lg shadow-xl object-cover border-2 border-[#151515]" />
              <div className="mb-2">
                 <h2 className="text-2xl font-bold text-white line-clamp-1">{media.title.english || media.title.romaji}</h2>
              </div>

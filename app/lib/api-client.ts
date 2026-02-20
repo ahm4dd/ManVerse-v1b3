@@ -3,22 +3,33 @@ const TOKEN_KEY = 'manverse_token';
 const RUNTIME_TOKEN_KEY = '__manverse_token';
 let runtimeApiUrl: string | null = null;
 
+type RuntimeBridge = {
+  apiUrl?: string;
+  log?: (payload: { message: string; data: Record<string, unknown> | null }) => void;
+};
+
+type WindowWithManverse = Window & {
+  manverse?: RuntimeBridge;
+  __manverse_token?: string | null;
+};
+
 const isLocalHost = (host: string) =>
   host === 'localhost' || host === '127.0.0.1' || host === '::1';
 
 const resolveApiUrl = () => {
   const envUrl = import.meta.env.VITE_API_URL || DEFAULT_API_URL;
   if (typeof window === 'undefined') return envUrl;
+  const runtimeWindow = window as WindowWithManverse;
   try {
     const parsed = new URL(envUrl);
     if (runtimeApiUrl) {
       return new URL(runtimeApiUrl).toString().replace(/\/$/, '');
     }
-    const runtimeOverride = (window as any).manverse?.apiUrl;
+    const runtimeOverride = runtimeWindow.manverse?.apiUrl;
     if (typeof runtimeOverride === 'string' && runtimeOverride.trim()) {
       return new URL(runtimeOverride.trim()).toString().replace(/\/$/, '');
     }
-    const isDesktopRuntime = Boolean((window as any).manverse);
+    const isDesktopRuntime = Boolean(runtimeWindow.manverse);
     const runtimeHost = window.location.hostname;
     const isEnvLocal = isLocalHost(parsed.hostname);
     const isRuntimeLocal = isLocalHost(runtimeHost);
@@ -51,7 +62,7 @@ export function setRuntimeApiUrl(url: string | null): void {
 
 function logDesktop(message: string, data?: Record<string, unknown>) {
   if (typeof window === 'undefined') return;
-  const bridge = (window as any).manverse;
+  const bridge = (window as WindowWithManverse).manverse;
   if (bridge?.log) {
     bridge.log({ message, data: data ?? null });
   }
@@ -59,7 +70,7 @@ function logDesktop(message: string, data?: Record<string, unknown>) {
 
 export function getStoredToken(): string | null {
   if (typeof window === 'undefined') return null;
-  const runtimeToken = (window as any)[RUNTIME_TOKEN_KEY];
+  const runtimeToken = (window as WindowWithManverse)[RUNTIME_TOKEN_KEY];
   if (typeof runtimeToken === 'string' && runtimeToken) return runtimeToken;
   try {
     return localStorage.getItem(TOKEN_KEY);
@@ -73,8 +84,9 @@ export function getStoredToken(): string | null {
 
 export function setStoredToken(token: string | null): void {
   if (typeof window === 'undefined') return;
+  const runtimeWindow = window as WindowWithManverse;
   if (!token) {
-    (window as any)[RUNTIME_TOKEN_KEY] = null;
+    runtimeWindow[RUNTIME_TOKEN_KEY] = null;
     try {
       localStorage.removeItem(TOKEN_KEY);
     } catch (error) {
@@ -84,7 +96,7 @@ export function setStoredToken(token: string | null): void {
     }
     return;
   }
-  (window as any)[RUNTIME_TOKEN_KEY] = token;
+  runtimeWindow[RUNTIME_TOKEN_KEY] = token;
   try {
     localStorage.setItem(TOKEN_KEY, token);
   } catch (error) {

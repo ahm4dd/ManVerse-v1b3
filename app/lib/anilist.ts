@@ -1,4 +1,4 @@
-import { Series, SeriesDetails } from '../types';
+import { Notification, Series, SeriesDetails } from '../types';
 import { apiRequest, getApiUrl, getStoredToken, setStoredToken } from './api-client';
 
 const ANILIST_API = 'https://graphql.anilist.co';
@@ -8,8 +8,160 @@ const DEMO_TOKEN = 'DEMO_MODE_TOKEN';
 const USER_CACHE_KEY = 'manverse_user';
 const USER_CACHE_TTL_MS = 5 * 60 * 1000;
 
+type DesktopBridge = {
+  log?: (entry: { message: string; data: Record<string, unknown> | null }) => void;
+};
+
+type WindowWithManverse = Window & { manverse?: DesktopBridge };
+
+type AniListUser = {
+  id?: number | null;
+  name?: string;
+  avatar?: unknown;
+};
+
+type AniListLibraryEntry = {
+  id: number;
+  progress: number;
+  updatedAt?: number;
+  media: {
+    id: number;
+    title: {
+      romaji: string;
+      english?: string | null;
+    };
+    coverImage: {
+      extraLarge?: string;
+      large?: string;
+    };
+    bannerImage?: string | null;
+    status?: string;
+  };
+};
+
+type AniListLibraryResponse = {
+  lists: Array<{
+    name?: string;
+    entries: AniListLibraryEntry[];
+  }>;
+};
+
+type AniListTitle = {
+  romaji?: string | null;
+  english?: string | null;
+  native?: string | null;
+  userPreferred?: string | null;
+};
+
+type AniListImage = {
+  extraLarge?: string | null;
+  large?: string | null;
+  medium?: string | null;
+};
+
+type AniListNameNode = {
+  id?: number;
+  name?: {
+    full?: string | null;
+  } | null;
+  image?: {
+    large?: string | null;
+    medium?: string | null;
+  } | null;
+};
+
+type AniListStaffEdge = {
+  role?: string | null;
+  node?: AniListNameNode | null;
+};
+
+type AniListCharacterEdge = {
+  role?: string | null;
+  node?: AniListNameNode | null;
+};
+
+type AniListMediaSummary = {
+  id: number;
+  title: AniListTitle;
+  coverImage?: AniListImage | null;
+  bannerImage?: string | null;
+  status?: string | null;
+  averageScore?: number | null;
+  updatedAt?: number;
+  nextAiringEpisode?: {
+    airingAt: number;
+    timeUntilAiring: number;
+    episode: number;
+  } | null;
+  chapters?: number | null;
+  format?: string | null;
+  genres?: string[];
+};
+
+type AniListMediaListResponse = {
+  media: AniListMediaSummary[];
+};
+
+type AniListMediaDetails = AniListMediaSummary & {
+  description?: string | null;
+  recommendations?: {
+    nodes?: Array<{
+      mediaRecommendation?: AniListMediaSummary | null;
+    }> | null;
+  } | null;
+  mediaListEntry?: {
+    id?: number;
+    status?: string | null;
+    progress?: number | null;
+    score?: number | null;
+    notes?: string | null;
+    repeat?: number | null;
+    startedAt?: { year?: number | null; month?: number | null; day?: number | null } | null;
+    completedAt?: { year?: number | null; month?: number | null; day?: number | null } | null;
+  } | null;
+  staff?: {
+    edges?: AniListStaffEdge[] | null;
+  } | null;
+  characters?: {
+    edges?: AniListCharacterEdge[] | null;
+  } | null;
+  volumes?: number | null;
+  countryOfOrigin?: string | null;
+  meanScore?: number | null;
+  popularity?: number | null;
+  favourites?: number | null;
+  source?: string | null;
+  startDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
+  endDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
+  synonyms?: string[] | null;
+  tags?: { id: number; name: string; rank: number; isMediaSpoiler?: boolean }[] | null;
+  rankings?: { id: number; rank: number; type?: string; allTime?: boolean; context?: string }[] | null;
+  stats?: {
+    statusDistribution?: { status: string; amount: number }[] | null;
+    scoreDistribution?: { score: number; amount: number }[] | null;
+  } | null;
+  siteUrl?: string | null;
+};
+
+type JwtPayload = {
+  id?: number | string;
+  userId?: number | string;
+  username?: string;
+  name?: string;
+  avatar?: unknown;
+  anilistToken?: string;
+  [key: string]: unknown;
+};
+
+type CachedUserRecord = {
+  token: string;
+  expiresAt: number;
+  apiUrl?: string;
+  user: AniListUser;
+};
+
 function isDesktopRuntime(): boolean {
-  return typeof window !== 'undefined' && Boolean((window as any).manverse);
+  return typeof window !== 'undefined' && Boolean((window as WindowWithManverse).manverse);
 }
 
 function normalizeApiUrl(value: string): string {
@@ -26,13 +178,13 @@ function getCacheApiUrl(): string {
 
 function logDesktopAuth(message: string, data?: Record<string, unknown>) {
   if (typeof window === 'undefined') return;
-  const bridge = (window as any).manverse;
+  const bridge = (window as WindowWithManverse).manverse;
   if (bridge?.log) {
     bridge.log({ message, data: data ?? null });
   }
 }
 
-function decodeJwtPayload(token: string): any | null {
+function decodeJwtPayload(token: string): JwtPayload | null {
   if (typeof window === 'undefined') return null;
   const parts = token.split('.');
   if (parts.length < 2) return null;
@@ -46,13 +198,13 @@ function decodeJwtPayload(token: string): any | null {
   }
 }
 
-function readCachedUser(token: string): any | null {
+function readCachedUser(token: string): AniListUser | null {
   if (typeof window === 'undefined') return null;
   if (isDesktopRuntime()) return null;
   try {
     const raw = localStorage.getItem(USER_CACHE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(raw) as CachedUserRecord | null;
     if (!parsed?.token || !parsed?.expiresAt || !parsed?.user) return null;
     if (parsed.token !== token) return null;
     if (parsed.apiUrl && parsed.apiUrl !== getCacheApiUrl()) return null;
@@ -67,10 +219,10 @@ function readCachedUser(token: string): any | null {
   }
 }
 
-function writeCachedUser(token: string, user: any) {
+function writeCachedUser(token: string, user: AniListUser) {
   if (typeof window === 'undefined') return;
   if (isDesktopRuntime()) return;
-  const payload = {
+  const payload: CachedUserRecord = {
     token,
     user,
     apiUrl: getCacheApiUrl(),
@@ -694,13 +846,13 @@ export const anilistApi = {
     }
   },
 
-  async getCurrentUser() {
+  async getCurrentUser(): Promise<AniListUser | null> {
     if (this.token === DEMO_TOKEN) return MOCK_USER;
 
     if (!this.token) return null;
     const cached = readCachedUser(this.token);
     if (cached) return cached;
-    let fallbackUser: any | null = null;
+    let fallbackUser: AniListUser | null = null;
     const payload = decodeJwtPayload(this.token);
     if (payload) {
       const rawId = payload.id ?? payload.userId ?? null;
@@ -715,7 +867,7 @@ export const anilistApi = {
       if (resolvedId !== null || username) {
         fallbackUser = {
           id: resolvedId,
-          name: username || 'Account',
+          name: typeof username === 'string' ? username : 'Account',
           avatar: payload.avatar ?? undefined,
         };
       }
@@ -738,7 +890,7 @@ export const anilistApi = {
       if (!this.token) return null;
       logDesktopAuth('auth.recover.start', { tokenLength: this.token.length });
       try {
-        const payload = await apiRequest<{ token: string; user: any }>('/api/auth/recover', {
+        const payload = await apiRequest<{ token: string; user: AniListUser | null }>('/api/auth/recover', {
           method: 'POST',
           skipAuth: true,
           body: JSON.stringify({ token: this.token }),
@@ -766,7 +918,7 @@ export const anilistApi = {
     };
 
     try {
-      const user = await apiRequest<any>('/api/anilist/me');
+      const user = await apiRequest<AniListUser>('/api/anilist/me');
       writeCachedUser(this.token, user);
       logDesktopAuth('auth.user.ok', { id: user?.id ?? null });
       return user;
@@ -809,33 +961,35 @@ export const anilistApi = {
 
   async getUserStats(userId: number) {
     if (this.token === DEMO_TOKEN) return MOCK_STATS.User;
-    return await apiRequest<any>('/api/library/stats');
+    return await apiRequest<unknown>('/api/library/stats');
   },
 
   async getUserActivity(userId: number) {
     if (this.token === DEMO_TOKEN) return MOCK_ACTIVITY.Page.activities;
-    return await apiRequest<any>('/api/anilist/activity');
+    return await apiRequest<unknown>('/api/anilist/activity');
   },
 
-  async getFullUserLibrary(userId: number) {
-    if (this.token === DEMO_TOKEN) return MOCK_LIBRARY.MediaListCollection;
-    return await apiRequest<any>('/api/library');
+  async getFullUserLibrary(userId: number): Promise<AniListLibraryResponse> {
+    if (this.token === DEMO_TOKEN) return MOCK_LIBRARY.MediaListCollection as AniListLibraryResponse;
+    return await apiRequest<AniListLibraryResponse>('/api/library');
   },
 
-  async getUserReadingList(userId: number): Promise<any[]> {
+  async getUserReadingList(
+    userId: number,
+  ): Promise<AniListLibraryEntry[]> {
     if (this.token === DEMO_TOKEN) {
-       return MOCK_LIBRARY.MediaListCollection.lists.flatMap(l => l.entries);
+       return MOCK_LIBRARY.MediaListCollection.lists.flatMap((l) => l.entries);
     }
-    const data = await apiRequest<any>('/api/library?status=CURRENT');
+    const data = await apiRequest<AniListLibraryResponse>('/api/library?status=CURRENT');
     if (!data?.lists) return [];
-    return data.lists.flatMap((l: any) => l.entries);
+    return data.lists.flatMap((l) => l.entries);
   },
 
-  async getNotifications() {
+  async getNotifications(): Promise<Notification[]> {
      if (this.token === DEMO_TOKEN) return [];
      if (!this.token) return [];
      try {
-       return await apiRequest<any>('/api/anilist/notifications');
+       return await apiRequest<Notification[]>('/api/anilist/notifications');
      } catch (e) {
        console.error("Failed to fetch notifications", e);
        return [];
@@ -853,27 +1007,27 @@ export const anilistApi = {
     if (filters.country && filters.country !== 'All') params.set('country', filters.country);
     if (filters.sort) params.set('sort', filters.sort);
 
-    const data = await apiRequest<any>(`/api/anilist/search?${params.toString()}`);
+    const data = await apiRequest<AniListMediaListResponse>(`/api/anilist/search?${params.toString()}`);
     return data.media.map(this.mapMediaToSeries);
   },
 
   async getTrending(page = 1): Promise<Series[]> {
-    const data = await apiRequest<any>(`/api/anilist/trending?page=${page}`);
+    const data = await apiRequest<AniListMediaListResponse>(`/api/anilist/trending?page=${page}`);
     return data.media.map(this.mapMediaToSeries);
   },
 
   async getPopular(page = 1): Promise<Series[]> {
-    const data = await apiRequest<any>(`/api/anilist/popular?page=${page}`);
+    const data = await apiRequest<AniListMediaListResponse>(`/api/anilist/popular?page=${page}`);
     return data.media.map(this.mapMediaToSeries);
   },
 
   async getTopRated(page = 1): Promise<Series[]> {
-    const data = await apiRequest<any>(`/api/anilist/top-rated?page=${page}`);
+    const data = await apiRequest<AniListMediaListResponse>(`/api/anilist/top-rated?page=${page}`);
     return data.media.map(this.mapMediaToSeries);
   },
 
   async getDetails(id: number): Promise<SeriesDetails> {
-    const media = await apiRequest<any>(`/api/anilist/media/${id}`);
+    const media = await apiRequest<AniListMediaDetails>(`/api/anilist/media/${id}`);
 
     if (this.token === DEMO_TOKEN && !media.mediaListEntry) {
        const mockEntry = MOCK_LIBRARY_ENTRIES.find(e => e.media.id === id);
@@ -892,26 +1046,29 @@ export const anilistApi = {
     }
 
     const staff = media.staff?.edges || [];
-    const author = staff.find((e: any) => e.role.toLowerCase().includes('story'))?.node.name.full || 'Unknown';
-    const artist = staff.find((e: any) => e.role.toLowerCase().includes('art'))?.node.name.full || 'Unknown';
-    const staffMembers = staff.map((edge: any) => ({
+    const author =
+      staff.find((edge) => edge.role?.toLowerCase().includes('story'))?.node?.name?.full || 'Unknown';
+    const artist =
+      staff.find((edge) => edge.role?.toLowerCase().includes('art'))?.node?.name?.full || 'Unknown';
+    const staffMembers = staff.map((edge) => ({
       id: edge.node?.id,
       name: edge.node?.name?.full || 'Unknown',
-      role: edge.role,
+      role: edge.role || undefined,
       image: edge.node?.image?.large || edge.node?.image?.medium || undefined,
     }));
-    const characters = (media.characters?.edges || []).map((edge: any) => ({
+    const characters = (media.characters?.edges || []).map((edge) => ({
       id: edge.node?.id,
       name: edge.node?.name?.full || 'Unknown',
-      role: edge.role,
+      role: edge.role || undefined,
       image: edge.node?.image?.large || edge.node?.image?.medium || undefined,
     }));
     const description = media.description?.replace(/<br>/g, '\n').replace(/<[^>]*>?/gm, '') || 'No description available.';
 
-    const recs = media.recommendations?.nodes
-      ?.map((n: any) => n.mediaRecommendation)
-      .filter((m: any) => m)
-      .map(this.mapMediaToSeries) || [];
+    const recs: Series[] =
+      media.recommendations?.nodes
+        ?.map((node) => node.mediaRecommendation)
+        .filter((item): item is AniListMediaSummary => Boolean(item))
+        .map((item) => this.mapMediaToSeries(item)) ?? [];
 
     let latestChapterText = 'Not Started';
     if (media.mediaListEntry) {
@@ -937,7 +1094,16 @@ export const anilistApi = {
         });
     }
 
-    const userListStatus = media.mediaListEntry?.status || null;
+    const rawUserListStatus = media.mediaListEntry?.status;
+    const userListStatus: SeriesDetails['userListStatus'] =
+      rawUserListStatus === 'CURRENT' ||
+      rawUserListStatus === 'PLANNING' ||
+      rawUserListStatus === 'COMPLETED' ||
+      rawUserListStatus === 'DROPPED' ||
+      rawUserListStatus === 'PAUSED' ||
+      rawUserListStatus === 'REPEATING'
+        ? rawUserListStatus
+        : null;
 
     return {
       id: media.id.toString(),
@@ -992,7 +1158,7 @@ export const anilistApi = {
     if (this.token === DEMO_TOKEN) return true;
     if (!this.token) return;
     try {
-      await apiRequest<any>(`/api/library/${mediaId}`, {
+      await apiRequest<unknown>(`/api/library/${mediaId}`, {
         method: 'PUT',
         body: JSON.stringify({ progress }),
       });
@@ -1006,7 +1172,7 @@ export const anilistApi = {
     if (this.token === DEMO_TOKEN) return true;
     if (!this.token) return;
     try {
-      await apiRequest<any>(`/api/library/${mediaId}`, {
+      await apiRequest<unknown>(`/api/library/${mediaId}`, {
         method: 'PUT',
         body: JSON.stringify({ status }),
       });
@@ -1016,12 +1182,12 @@ export const anilistApi = {
     }
   },
 
-  async updateEntry(variables: any) {
+  async updateEntry(variables: Record<string, unknown>) {
     if (this.token === DEMO_TOKEN) return true;
     if (!this.token) return;
     try {
       const { mediaId, ...payload } = variables;
-      await apiRequest<any>(`/api/library/${mediaId}`, {
+      await apiRequest<unknown>(`/api/library/${mediaId}`, {
         method: 'PUT',
         body: JSON.stringify(payload),
       });
@@ -1036,7 +1202,7 @@ export const anilistApi = {
     if (this.token === DEMO_TOKEN) return;
     if (!this.token) return;
     try {
-      return await apiRequest<any>('/api/sync/all', { method: 'POST' });
+      return await apiRequest<unknown>('/api/sync/all', { method: 'POST' });
     } catch (e) {
       console.error('Sync failed:', e);
     }
@@ -1046,15 +1212,19 @@ export const anilistApi = {
     if (this.token === DEMO_TOKEN) return { pending: 0, items: [] };
     if (!this.token) return { pending: 0, items: [] };
     try {
-      return await apiRequest<any>('/api/sync/status');
+      const status = await apiRequest<{ pending?: number; items?: unknown[] }>('/api/sync/status');
+      return {
+        pending: status.pending ?? 0,
+        items: Array.isArray(status.items) ? status.items : [],
+      };
     } catch (e) {
       console.error('Sync status failed:', e);
       return { pending: 0, items: [] };
     }
   },
 
-  async request(query: string, variables: any, retries = 3) {
-    const headers: any = {
+  async request(query: string, variables: Record<string, unknown>, retries = 3) {
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
     };
@@ -1087,8 +1257,9 @@ export const anilistApi = {
            try {
              const json = JSON.parse(text);
              if (json.errors) throw new Error(json.errors[0].message);
-           } catch (e: any) {
-             throw new Error(e.message || `API Error: ${response.status} ${response.statusText}`);
+           } catch (e: unknown) {
+             const message = e instanceof Error ? e.message : null;
+             throw new Error(message || `API Error: ${response.status} ${response.statusText}`);
            }
         }
 
@@ -1096,9 +1267,11 @@ export const anilistApi = {
         if (json.errors) throw new Error(json.errors[0].message);
         return json.data;
 
-      } catch (error: any) {
+      } catch (error: unknown) {
         // Retry on network errors or 5xx server errors
-        const isNetworkError = error.name === 'TypeError' || error.message.includes('NetworkError') || error.message.includes('fetch');
+        const message = error instanceof Error ? error.message : '';
+        const name = error instanceof Error ? error.name : '';
+        const isNetworkError = name === 'TypeError' || message.includes('NetworkError') || message.includes('fetch');
         
         if (isNetworkError && i < retries - 1) {
           // Exponential backoff: 1s, 2s, 4s
@@ -1111,7 +1284,7 @@ export const anilistApi = {
     }
   },
 
-  mapMediaToSeries(media: any): Series {
+  mapMediaToSeries(media: AniListMediaSummary): Series {
     let statusText = 'N/A';
     const recentChapters: {name: string, date: string}[] = [];
     const dateStr = timeAgo(media.updatedAt);

@@ -1,6 +1,16 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 
-export type Theme = 'cosmic' | 'paper' | 'cyberpunk' | 'luxury' | 'custom';
+export type Theme =
+  | 'cosmic'
+  | 'paper'
+  | 'cyberpunk'
+  | 'luxury'
+  | 'liquid'
+  | 'ocean'
+  | 'innovation'
+  | 'minimal'
+  | 'galaxy'
+  | 'custom';
 
 export type ThemeOverrides = {
   enabled: boolean;
@@ -145,7 +155,20 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('manverse_theme') as Theme;
       // Validate stored theme is valid, otherwise fallback to luxury
-      if (['cosmic', 'paper', 'cyberpunk', 'luxury', 'custom'].includes(stored)) {
+      if (
+        [
+          'cosmic',
+          'paper',
+          'cyberpunk',
+          'luxury',
+          'liquid',
+          'ocean',
+          'innovation',
+          'minimal',
+          'galaxy',
+          'custom',
+        ].includes(stored)
+      ) {
         return stored;
       }
     }
@@ -214,6 +237,11 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       'theme-paper', 
       'theme-cyberpunk', 
       'theme-luxury',
+      'theme-liquid',
+      'theme-ocean',
+      'theme-innovation',
+      'theme-minimal',
+      'theme-galaxy',
       'theme-custom'
     );
     // Add new theme class
@@ -254,9 +282,14 @@ export const useTheme = () => {
 };
 
 export const themes: { id: Theme; name: string; color: string }[] = [
+  { id: 'ocean', name: 'Ocean Depths', color: '#0ea5e9' },
+  { id: 'innovation', name: 'Tech Innovation', color: '#38bdf8' },
+  { id: 'minimal', name: 'Modern Minimalist', color: '#78716c' },
+  { id: 'galaxy', name: 'Midnight Galaxy', color: '#1d4ed8' },
   { id: 'cyberpunk', name: 'Cyberpunk', color: '#00ff9f' },
   { id: 'cosmic', name: 'Cosmic', color: '#6366f1' },
   { id: 'paper', name: 'Paper', color: '#ea580c' },
+  { id: 'liquid', name: 'Liquid Glass', color: '#7dd3fc' },
   { id: 'luxury', name: 'Luxury', color: '#d4af37' },
   { id: 'custom', name: 'Custom', color: '#9ca3af' },
 ];

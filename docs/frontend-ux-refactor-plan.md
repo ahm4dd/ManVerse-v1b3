@@ -1,33 +1,101 @@
 # Frontend UX Refactor and Experience Plan
 
-Date: 2026-02-19
+Date: 2026-02-20
 Owner: Frontend
 Scope: `app/` (React + Vite UI layer for web and desktop shell)
+
+## 0. Phase 0 execution status (in progress)
+
+Completed in current implementation batch:
+- Route-level lazy loading enabled for major pages in `app/App.tsx` with `Suspense` fallback.
+- Bundle strategy improved with Vite manual chunks in `app/vite.config.ts`.
+- Motion foundation created in `app/lib/motion.ts` and wired into key components (`PageTransition`, `SeriesCard`, shell filter panel).
+- Reduced-motion baseline added in `app/index.css` and respected by app-level transitions.
+- Accessibility baseline improved for shell and filter dropdown menus (ARIA + escape behavior).
+- Theme foundation extended with a new `Liquid Glass` theme in `app/lib/theme.tsx` and `app/index.css`.
+- Type safety baseline improved:
+  - `allowJs` disabled in `app/tsconfig.json`
+  - shell route payloads narrowed in `app/lib/navigation.ts` and `app/hooks/useAppNavigation.ts`
+  - provider source narrowing fixed in `app/lib/api.ts`
+  - removed explicit `any` usage in `app/lib/anilist.ts`, core pages, and shell-related components
+- Test harness scaffolding added:
+  - unit/component: `vitest` config + initial tests
+  - e2e: `playwright` config + smoke test
+- Shell decomposition started in production code:
+  - `AppShell`, `TopNav`, `TopNavPrimary`, `TopNavActions`, `GlobalSearchBar`, `MobileNavMenu`
+  - `TopNavMobileActions`
+  - `UpdateBanners`
+  - `AppGlobalModals`
+  - `AppMainContent`
+  - navigation controller extracted to `useAppNavigation`
+  - route parsing/storage helpers extracted to `app/lib/navigation.ts`
+  - app shell runtime controllers extracted to hooks:
+    - `useDesktopUpdates`
+    - `useAppChromeLayout`
+    - `useRedirectGuard`
+    - `useAuthBootstrap`
+    - `useAniListSession`
+    - `useAppMenus`
+    - `useAuthActions`
+  - `app/App.tsx` reduced to ~655 lines from the previous ~2k+ controller size
+- Shell choreography and visual system upgraded:
+  - shared shell motion utilities (`getShellSectionMotion`, `getFilterRailMotion`, `getFloatingButtonMotion`)
+  - glass-surface primitives and ambient background effects in `app/index.css`
+  - shell controls/menus migrated to motion-aware glass styles
+- Theme system expanded with curated packs:
+  - `Ocean Depths`, `Tech Innovation`, `Modern Minimalist`, `Midnight Galaxy`
+- First page modular split started:
+  - details page formatting/provider helper utilities extracted to `app/pages/details/helpers.ts`
+  - home page constants/types/utils extracted to `app/pages/home/*`
+- GSAP choreography baseline shipped:
+  - `gsap` + `@gsap/react` integrated
+  - shared GSAP tokens in `app/lib/gsap.ts`
+  - reusable hooks in `app/hooks/useGsapReveal.ts` and `app/hooks/useGsapCardHover.ts`
+  - GSAP wiring applied to search shell, cards, and home section reveals
+- Accessibility primitives extended for shell menus:
+  - keyboard menu navigation + focus helpers in `app/lib/menu-navigation.ts`
+  - desktop/mobile account menus, search source menu, theme menu, and mobile nav now support escape + arrow/home/end navigation
+  - notifications panel now has dialog semantics and keyboard close support
+- Radix migration started for shell controls:
+  - `ThemeMenu` and `SearchSourceMenu` now use `@radix-ui/react-dropdown-menu`
+  - shell menus keep glass styling and now rely on Radix focus + dismiss primitives
+- Additional page modular splits:
+  - settings section config extracted to `app/pages/settings/config.ts`
+  - details reconcile types extracted to `app/pages/details/types.ts`
+  - details provider-search utilities extracted to `app/pages/details/provider-search.ts`
+  - details chapter/progress utilities extracted to `app/pages/details/chapter-utils.ts`
+- Validation status:
+  - `pnpm --filter ./app typecheck` passing
+  - `pnpm --filter ./app test` passing
+  - `pnpm --filter ./app build` passing
+  - `pnpm --filter ./app test:e2e` passing
+- Build footprint now chunked for smoother UX delivery:
+  - no chunk-size warning
+  - largest chunks currently: `vendor-react` ~168 kB, `index` ~208 kB, `vendor-motion` ~114 kB, `vendor-gsap` ~70 kB, `vendor-ui` ~54 kB (pre-gzip)
+
+Remaining for full Phase 0 completion:
+- Continue Radix migration for remaining custom shell menus/popovers/dialogs (profile/login/notifications and mobile nav patterns).
+- Continue modular splits for `app/pages/Details.tsx` and `app/pages/Settings.tsx` (Home split now in progress).
 
 ## 1. Baseline audit (current state)
 
 ### Architecture and maintainability
-- The app shell is a monolith: `app/App.tsx` is 2112 lines and owns routing, nav, auth UI, menus, search state, modals, and transitions.
+- The app shell remains an orchestration layer: `app/App.tsx` is now 655 lines (down from ~2k+) and still coordinates routing, auth, and shell state.
 - The largest screens are also monoliths:
-  - `app/pages/Details.tsx` 3402 lines
-  - `app/pages/Settings.tsx` 2554 lines
-  - `app/pages/Home.tsx` 1418 lines
-  - `app/pages/Reader.tsx` 1300 lines
+  - `app/pages/Details.tsx` 3099 lines
+  - `app/pages/Settings.tsx` 2541 lines
+  - `app/pages/Home.tsx` 1384 lines
+  - `app/pages/Reader.tsx` 1318 lines
 - Routing is hand-rolled with `window.history` state instead of a typed router.
 - UI state is split across many local `useState` calls and duplicated menu/action rendering paths.
 
 ### Type safety
-- `app/tsconfig.json` is not strict and has `allowJs: true`.
-- Frontend has 108 explicit `any` usages, concentrated in:
-  - `app/lib/anilist.ts` (37)
-  - `app/pages/Library.tsx` (34)
-  - `app/App.tsx` (7)
+- `app/tsconfig.json` has `allowJs: false`.
+- Explicit `any` usage in `app/` was removed (only incidental comment text remains).
 
 ### Performance and delivery
-- Production build emits a large JS bundle:
-  - `dist/assets/index-*.js` 703.59 kB (193.86 kB gzip)
-  - Vite warns about chunk size > 500 kB.
-- All primary pages are eagerly imported in `app/App.tsx`, so route-level code splitting is not happening.
+- Production build now uses route-level lazy chunks and vendor splitting (`react`, `motion`, `gsap`).
+- Latest build does not emit Vite chunk-size warnings.
 
 ### UX and motion consistency
 - Motion exists (`framer-motion`), but usage is ad hoc (no centralized motion tokens, no shared choreography system).
@@ -41,7 +109,9 @@ Scope: `app/` (React + Vite UI layer for web and desktop shell)
 - Header interaction shows layout overlap at medium widths under some states (observed in local run while filters are open).
 
 ### Quality and testing
-- No frontend test suite detected (no unit/component/e2e tests in `app/`).
+- Frontend test harness is active:
+  - unit/component tests via `vitest`
+  - e2e smoke via `playwright`
 
 ## 2. Product direction
 
@@ -224,4 +294,3 @@ Also include one signature pack:
 3. Introduce motion token file and reduced-motion support.
 4. Add unified loading components and replace first 3 surfaces.
 5. Add frontend test pipeline and initial smoke e2e.
-

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Series, SeriesDetails } from '../types';
+import { Chapter, Series, SeriesDetails } from '../types';
 import { api } from '../lib/api';
 import { anilistApi } from '../lib/anilist';
 import { history, type HistoryItem } from '../lib/history';
@@ -16,121 +16,51 @@ import {
   isProviderSource,
   providerBaseUrl,
   providerLabel,
-  providerOptions,
-  experimentalProviderOptions,
   allProviderOptions,
   providerShortLabel,
 } from '../lib/providers';
 import { useScraperStatus } from '../lib/useScraperStatus';
+import type { View } from '../lib/navigation';
+import {
+  DEFAULT_PROVIDER,
+  detectProviderFromSeriesId,
+  EXPERIMENTAL_PROVIDERS,
+  formatCountryLabel,
+  formatEnumLabel,
+  formatFuzzyDate,
+  formatNumber,
+  formatTimeAgo,
+  parseAniListId,
+  PROVIDERS,
+} from './details/helpers';
 import {
   getProviderErrorInfo,
   type ProviderErrorInfo,
   type ProviderSearchStatus,
 } from '../lib/provider-status';
+import type { ReconcileChoice, ReconcileContext } from './details/types';
+import {
+  buildProviderSearchTerms,
+  normalizeProviderInput,
+  normalizeSearchKey,
+  rankProviderResults,
+  scoreTitleMatch,
+} from './details/provider-search';
+import {
+  getChapterByProgress,
+  getChapterOrder,
+  getLatestChapter,
+  getReadIdsForProgress,
+  parseChapterNumber,
+} from './details/chapter-utils';
 
 interface DetailsProps {
   seriesId: string;
   source?: Source;
-  onNavigate: (view: string, data?: any) => void;
+  onNavigate: (view: View, data?: unknown) => void;
   onBack: () => void;
-  user?: any;
+  user?: { id?: number } | null;
 }
-
-const PROVIDERS = providerOptions.map((provider) => ({
-  id: provider.id,
-  name: providerLabel(provider.id),
-  enabled: true,
-}));
-const EXPERIMENTAL_PROVIDERS = experimentalProviderOptions.map((provider) => ({
-  id: provider.id,
-  name: providerLabel(provider.id),
-  enabled: true,
-}));
-const DEFAULT_PROVIDER = providerOptions[0]?.id ?? Providers.AsuraScans;
-
-const detectProviderFromSeriesId = (seriesId: string): ProviderType | null => {
-  const lower = seriesId.toLowerCase();
-  if (lower.includes('toonily.com')) return Providers.Toonily;
-  if (lower.includes('mangagg.com') || lower.includes('mangagg.me')) return Providers.MangaGG;
-  if (lower.includes('mangafire.to')) return Providers.MangaFire;
-  if (lower.includes('asuracomic.net')) return Providers.AsuraScans;
-  return null;
-};
-
-const formatTimeAgo = (timestamp?: number) => {
-  if (!timestamp) return '';
-  const seconds = Math.floor(Date.now() / 1000) - Math.floor(timestamp / 1000);
-  if (seconds < 60) return 'just now';
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
-  const weeks = Math.floor(days / 7);
-  if (weeks < 4) return `${weeks}w ago`;
-  const months = Math.floor(days / 30);
-  if (months < 12) return `${months}mo ago`;
-  const years = Math.floor(months / 12);
-  return `${years}y ago`;
-};
-
-const formatEnumLabel = (value?: string | null) => {
-  if (!value) return 'Unknown';
-  return value
-    .toLowerCase()
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (match) => match.toUpperCase());
-};
-
-const formatCountryLabel = (code?: string | null) => {
-  if (!code) return '';
-  const map: Record<string, string> = {
-    JP: 'Japan',
-    KR: 'South Korea',
-    CN: 'China',
-    TW: 'Taiwan',
-    US: 'United States',
-  };
-  return map[code] ?? code;
-};
-
-const formatFuzzyDate = (date?: { year?: number | null; month?: number | null; day?: number | null } | null) => {
-  if (!date || !date.year) return 'N/A';
-  const month = date.month ? `${date.month}`.padStart(2, '0') : null;
-  const day = date.day ? `${date.day}`.padStart(2, '0') : null;
-  if (month && day) return `${date.year}-${month}-${day}`;
-  if (month) return `${date.year}-${month}`;
-  return `${date.year}`;
-};
-
-const formatNumber = (value?: number | null) => {
-  if (value === null || value === undefined) return 'N/A';
-  return value.toLocaleString();
-};
-
-const parseAniListId = (input: string) => {
-  const trimmed = input.trim();
-  if (!trimmed) return null;
-  if (/^\d+$/.test(trimmed)) return trimmed;
-  const match = trimmed.match(/anilist\.co\/manga\/(\d+)/i);
-  if (match?.[1]) return match[1];
-  return null;
-};
-
-type ReconcileChoice = 'higher' | 'provider' | 'anilist' | 'none';
-
-type ReconcileContext = {
-  swapType: 'anilist' | 'provider';
-  anilistId: string;
-  anilistTitle?: string;
-  anilistImage?: string;
-  providerId: string;
-  providerMangaId?: number;
-  providerDetails?: SeriesDetails | null;
-  localProgress: number | null;
-  remoteProgress: number | null;
-};
 
 const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack, user }) => {
   const [data, setData] = useState<SeriesDetails | null>(null);
@@ -436,73 +366,6 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setSelectedChapterIds(new Set());
   }, [activeProviderSeries?.id]);
 
-  const normalizeProviderInput = (provider: ProviderType, input: string) => {
-    const trimmed = input.trim();
-    if (!trimmed) return '';
-    if (/^https?:\/\//i.test(trimmed)) {
-      if (provider === Providers.MangaFire) {
-        try {
-          const url = new URL(trimmed);
-          if (url.hostname.endsWith('mangafire.to') && url.pathname.startsWith('/read/')) {
-            const parts = url.pathname.split('/').filter(Boolean);
-            if (parts[1]) {
-              return `${url.origin}/manga/${parts[1]}`;
-            }
-          }
-        } catch {
-          // Ignore parse errors and return trimmed input.
-        }
-      }
-      return trimmed;
-    }
-    const baseUrl = providerBaseUrl(provider).replace(/\/+$/, '');
-    if (!baseUrl) return trimmed;
-    const baseHost = baseUrl.replace(/^https?:\/\//i, '');
-    const cleaned = trimmed.replace(/^\/+/, '');
-    const seriesPath =
-      provider === Providers.Toonily
-        ? 'serie'
-        : provider === Providers.MangaGG
-          ? 'comic'
-          : provider === Providers.MangaFire
-            ? 'manga'
-            : 'series';
-    if (cleaned.startsWith('series/') || cleaned.startsWith('serie/')) {
-      return `${baseUrl}/${cleaned}`;
-    }
-    if (cleaned.startsWith('comic/')) {
-      return `${baseUrl}/${cleaned}`;
-    }
-    if (cleaned.startsWith('manga/')) {
-      return `${baseUrl}/${cleaned}`;
-    }
-    if (baseHost && cleaned.startsWith(`${baseHost}/`)) {
-      return `https://${cleaned}`;
-    }
-    if (baseHost && cleaned.startsWith(`www.${baseHost}/`)) {
-      return `https://${cleaned}`;
-    }
-    if (
-      provider === Providers.MangaGG &&
-      (cleaned.startsWith('mangagg.me/') || cleaned.startsWith('www.mangagg.me/'))
-    ) {
-      return `https://${cleaned}`;
-    }
-    if (
-      provider === Providers.MangaFire &&
-      (cleaned.startsWith('mangafire.to/') || cleaned.startsWith('www.mangafire.to/'))
-    ) {
-      return `https://${cleaned}`;
-    }
-    if (provider === Providers.MangaFire && cleaned.startsWith('read/')) {
-      const parts = cleaned.split('/').filter(Boolean);
-      if (parts[1]) {
-        return `${baseUrl}/manga/${parts[1]}`;
-      }
-    }
-    return `${baseUrl}/${seriesPath}/${cleaned}`;
-  };
-
   const searchProvider = async (providerId: ProviderType, query: string) => {
     if (!data) return;
     if (!providerBaseUrl(providerId)) return;
@@ -524,7 +387,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     try {
       const providerName = providerLabel(providerId);
       const cached = api.peekProviderSearchCache(query, providerId);
-      const rankingTerms = buildProviderSearchTerms();
+      const rankingTerms = buildProviderSearchTerms(data);
       const trimmedQuery = query.trim();
       if (
         trimmedQuery &&
@@ -580,114 +443,6 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
         setProviderRefreshing(false);
       }
     }
-  };
-
-  const normalizeMatchText = (value: string) =>
-    value
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, ' ')
-      .trim();
-
-  const normalizeSearchKey = (value: string) =>
-    value
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, ' ')
-      .trim() || value.toLowerCase().trim();
-
-  const scoreSearchTerm = (value: string) => {
-    const cleaned = value.trim();
-    if (!cleaned) return 0;
-    const ascii = cleaned.replace(/[^a-z0-9]/gi, '');
-    const asciiRatio = ascii.length / cleaned.length;
-    const length = cleaned.length;
-    let lengthScore = 0.2;
-    if (length >= 6 && length <= 40) lengthScore = 1;
-    else if (length < 6) lengthScore = Math.max(0.2, length / 6);
-    else if (length > 40) lengthScore = Math.max(0.2, 40 / length);
-    const digitBoost = /\d/.test(cleaned) ? 0.05 : 0;
-    return asciiRatio * 0.6 + lengthScore * 0.35 + digitBoost;
-  };
-
-  const rankProviderResults = (results: Series[], terms: string[]) => {
-    if (!results.length || terms.length === 0) return results;
-    return [...results]
-      .map((series) => {
-        const baseScore = scoreTitleMatch(series.title, terms);
-        const trustBoost = series.source === Providers.AsuraScans ? 0.08 : 0;
-        return { series, score: baseScore + trustBoost };
-      })
-      .sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score;
-        return a.series.title.localeCompare(b.series.title);
-      })
-      .map((entry) => entry.series);
-  };
-
-  const expandSynonymTerms = (value: string) => {
-    const trimmed = value.trim();
-    if (!trimmed) return [];
-    const variants = new Set<string>([trimmed]);
-    const decomma = trimmed.replace(/[,:]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (decomma && decomma !== trimmed) {
-      variants.add(decomma);
-    }
-    return Array.from(variants);
-  };
-
-  const buildProviderSearchTerms = () => {
-    if (!data) return [];
-    const candidates = new Map<string, { term: string; score: number }>();
-    const push = (term: string | undefined | null, base: number) => {
-      if (!term) return;
-      const cleaned = term.trim();
-      if (cleaned.length < 3) return;
-      const key = normalizeSearchKey(cleaned);
-      const score = base + scoreSearchTerm(cleaned);
-      const existing = candidates.get(key);
-      if (!existing || score > existing.score) {
-        candidates.set(key, { term: cleaned, score });
-      }
-    };
-
-    push(data.titles?.english, 3.2);
-    push(data.title, 3.0);
-    push(data.titles?.romaji, 2.6);
-    push(data.titles?.native, 1.6);
-    (data.synonyms ?? []).forEach((synonym) => {
-      expandSynonymTerms(synonym).forEach((term) => push(term, 3.4));
-    });
-
-    return Array.from(candidates.values())
-      .sort((a, b) => b.score - a.score)
-      .map((entry) => entry.term)
-      .slice(0, 8);
-  };
-
-  const scoreTitleMatch = (title: string, terms: string[]) => {
-    const candidate = normalizeMatchText(title);
-    if (!candidate) return 0;
-    let best = 0;
-    for (const term of terms) {
-      const normalized = normalizeMatchText(term);
-      if (!normalized) continue;
-      if (candidate === normalized) {
-        best = Math.max(best, 1);
-        continue;
-      }
-      if (candidate.includes(normalized) || normalized.includes(candidate)) {
-        best = Math.max(best, 0.9);
-        continue;
-      }
-      const candidateTokens = candidate.split(' ');
-      const termTokens = normalized.split(' ');
-      const overlap = candidateTokens.filter((token) => termTokens.includes(token)).length;
-      const overlapRatio = overlap / Math.max(candidateTokens.length, termTokens.length);
-      const prefixBoost =
-        candidate.startsWith(normalized) || normalized.startsWith(candidate) ? 0.08 : 0;
-      const score = Math.min(0.88, 0.5 + overlapRatio * 0.35 + prefixBoost);
-      best = Math.max(best, score);
-    }
-    return best;
   };
 
   const prefetchProviderDetails = (providerId: ProviderType, results: Series[]) => {
@@ -916,7 +671,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     if (providerResults !== null || providerLoading) return;
     if (autoProviderSearchRef.current === data.id) return;
 
-    const terms = buildProviderSearchTerms();
+    const terms = buildProviderSearchTerms(data);
     const searchTerms = terms.length > 0 ? terms : data.title ? [data.title] : [];
     if (searchTerms.length === 0) return;
 
@@ -927,7 +682,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   useEffect(() => {
     if (!data || dataSource !== 'AniList') return;
     if (providerLoading || providerResults !== null) return;
-    const terms = buildProviderSearchTerms();
+    const terms = buildProviderSearchTerms(data);
     if (terms.length === 0) return;
     api.prefetchProviderSearch(terms, selectedProvider);
   }, [data?.id, selectedProvider]);
@@ -1095,7 +850,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
         setProviderLoading(false);
       }
     }
-    const terms = buildProviderSearchTerms();
+    const terms = buildProviderSearchTerms(data);
     if (terms.length <= 1) {
       await searchProvider(providerId, data.title);
       return;
@@ -1106,7 +861,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   const handleSearchAllProviders = async () => {
     if (!data) return;
     setShowProviderMenu(false);
-    const terms = buildProviderSearchTerms();
+    const terms = buildProviderSearchTerms(data);
     if (terms.length === 0) {
       await searchAllProviders([data.title]);
       return;
@@ -1468,64 +1223,6 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     }
   };
 
-  const parseChapterNumber = (value: string) => {
-    const parsed = parseFloat(value.replace(/[^0-9.]/g, ''));
-    return Number.isNaN(parsed) ? null : parsed;
-  };
-
-  const getLatestChapter = (chapters: SeriesDetails['chapters']) => {
-    let best = chapters[0];
-    let bestNum = best ? parseChapterNumber(best.number) ?? -Infinity : -Infinity;
-    for (const chapter of chapters) {
-      const num = parseChapterNumber(chapter.number);
-      if (num !== null && num > bestNum) {
-        best = chapter;
-        bestNum = num;
-      }
-    }
-    return best;
-  };
-
-  const getChapterByProgress = (chapters: SeriesDetails['chapters'], progress: number) => {
-    let best: SeriesDetails['chapters'][number] | null = null;
-    let bestNum = -Infinity;
-    for (const chapter of chapters) {
-      const num = parseChapterNumber(chapter.number);
-      if (num === null || num > progress) continue;
-      if (num >= bestNum) {
-        bestNum = num;
-        best = chapter;
-      }
-    }
-    return best;
-  };
-
-  const getReadIdsForProgress = (chapters: SeriesDetails['chapters'], progress: number) => {
-    const ids: string[] = [];
-    for (const chapter of chapters) {
-      const num = parseChapterNumber(chapter.number);
-      if (num !== null && num <= progress) {
-        ids.push(chapter.id);
-      }
-    }
-    return ids;
-  };
-
-  const getChapterOrder = (chapters: SeriesDetails['chapters']) => {
-    let previous: number | null = null;
-    for (const chapter of chapters) {
-      const num = parseChapterNumber(chapter.number);
-      if (num === null) continue;
-      if (previous === null) {
-        previous = num;
-        continue;
-      }
-      if (num < previous) return 'desc';
-      if (num > previous) return 'asc';
-    }
-    return 'desc';
-  };
-
   const getLocalProgress = (providerId?: string) => {
     if (!providerId) return null;
     const match = history.getItem({ providerSeriesId: providerId, title: data?.title });
@@ -1571,7 +1268,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setManualProviderUrl('');
   };
 
-  const navigateToReader = (chapter: any) => {
+  const navigateToReader = (chapter: Chapter) => {
     if (!activeProviderSeries) return;
 
     // We preserve the main view seriesId for back navigation.
@@ -1632,7 +1329,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     return historyMatch.seriesId;
   }, [historyMatch]);
 
-  const handleToggleChapterRead = (chapter: any) => {
+  const handleToggleChapterRead = (chapter: Chapter) => {
     if (!data || !activeProviderSeries) return;
     const updated = history.toggleRead({
       seriesId: dataSource === 'AniList' ? data.id : activeProviderSeries.id,
@@ -1648,7 +1345,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setReadChapterIds(new Set(updated));
   };
 
-  const handleMarkReadUpTo = async (chapter: any, messageOverride?: string) => {
+  const handleMarkReadUpTo = async (chapter: Chapter, messageOverride?: string) => {
     if (!data || !activeProviderSeries) return;
     const chapters = activeProviderSeries.chapters;
     if (chapters.length === 0) return;
@@ -1728,7 +1425,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
 
     setRangeMarking(true);
     try {
-      const merged = new Set(readChapterIds);
+      const merged = new Set<string>(readChapterIds);
       ids.forEach((id) => merged.add(id));
       setReadChapterIds(new Set(merged));
 
@@ -1784,7 +1481,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     notify('Read history cleared.', 'success');
   };
 
-  const handleDownloadChapter = async (chapter: any) => {
+  const handleDownloadChapter = async (chapter: Chapter) => {
     if (!activeProviderSeries) return;
     setQueuedChapterIds((prev) => new Set(prev).add(chapter.id));
     const downloadProvider = isProviderSource(activeProviderSeries.source)

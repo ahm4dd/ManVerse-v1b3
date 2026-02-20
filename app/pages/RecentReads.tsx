@@ -11,9 +11,10 @@ import {
   experimentalProviderOptions,
   providerShortLabel,
 } from '../lib/providers';
+import type { View } from '../lib/navigation';
 
 interface RecentReadsProps {
-  onNavigate: (view: string, data?: any) => void;
+  onNavigate: (view: View, data?: unknown) => void;
   onBack: () => void;
 }
 

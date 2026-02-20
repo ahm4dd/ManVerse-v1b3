@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ChevronDown, FilterIcon, SortIcon, XIcon, CheckCircleIcon } from './Icons';
+import { ChevronDown, SortIcon, XIcon, CheckCircleIcon } from './Icons';
 import { motion, AnimatePresence } from 'framer-motion';
 
 export interface FilterState {
@@ -51,6 +51,16 @@ const SearchFilters: React.FC<SearchFiltersProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  useEffect(() => {
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setActiveDropdown(null);
+      }
+    };
+    document.addEventListener('keydown', onEscape);
+    return () => document.removeEventListener('keydown', onEscape);
+  }, []);
+
   const handleSelect = (key: keyof FilterState, value: string) => {
     onChange({ ...filters, [key]: value });
     setActiveDropdown(null);
@@ -82,22 +92,31 @@ const SearchFilters: React.FC<SearchFiltersProps> = ({
     defaultValue?: string,
     icon?: React.ReactNode,
     highlight?: boolean,
-  }) => (
-    <div className="relative group min-w-[140px] flex-1">
+  }) => {
+    const triggerId = `${filterKey}-filter-trigger`;
+    const listboxId = `${filterKey}-filter-listbox`;
+
+    return (
+      <div className="relative group min-w-[140px] flex-1">
       <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1.5 block ml-1 flex items-center gap-1.5">
         {icon && <span className="text-primary/80">{icon}</span>}
         {label}
       </label>
       <button
+        type="button"
         onClick={() => setActiveDropdown(activeDropdown === filterKey ? null : filterKey)}
-        className={`w-full flex items-center justify-between px-3 py-2.5 bg-[#1a1a1a] border rounded-lg transition-all ${
+        id={triggerId}
+        aria-haspopup="listbox"
+        aria-expanded={activeDropdown === filterKey}
+        aria-controls={listboxId}
+        className={`w-full flex items-center justify-between px-3 py-2.5 bg-surface border rounded-lg transition-all ${
           activeDropdown === filterKey 
             ? 'border-primary text-white ring-1 ring-primary/20' 
             : value !== defaultValue
-              ? 'border-gray-600 text-white'
+              ? 'border-white/30 text-white'
               : highlight
                 ? 'border-primary/40 text-white hover:border-primary/70'
-                : 'border-[#333] text-gray-400 hover:border-gray-500 hover:text-gray-200'
+                : 'border-white/10 text-gray-400 hover:border-white/20 hover:text-gray-200'
         }`}
       >
         <span className="text-sm font-medium truncate pr-2">{value}</span>
@@ -111,14 +130,21 @@ const SearchFilters: React.FC<SearchFiltersProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 5, scale: 0.98 }}
             transition={{ duration: 0.1 }}
-            className="absolute top-full left-0 w-full min-w-[160px] mt-2 bg-[#1a1a1a] border border-[#333] rounded-xl shadow-2xl z-50 overflow-hidden flex flex-col max-h-[300px]"
+            className="absolute top-full left-0 w-full min-w-[160px] mt-2 bg-surface border border-white/10 rounded-xl shadow-2xl z-50 overflow-hidden flex flex-col max-h-[300px]"
             style={{ zIndex: 100 }} // Ensure dropdowns are always on top
+            id={listboxId}
+            role="listbox"
+            aria-label={`${label} options`}
+            aria-labelledby={triggerId}
           >
             <div className="overflow-y-auto py-1 custom-scrollbar">
               {options.map((opt) => (
                 <button
+                  type="button"
                   key={opt}
                   onClick={() => handleSelect(filterKey, opt)}
+                  role="option"
+                  aria-selected={value === opt}
                   className={`w-full text-left px-4 py-2.5 text-sm font-medium transition-colors flex items-center justify-between ${
                     value === opt 
                       ? 'bg-primary/10 text-primary' 
@@ -133,8 +159,9 @@ const SearchFilters: React.FC<SearchFiltersProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
-  );
+      </div>
+    );
+  };
 
   return (
     <div 
@@ -194,8 +221,9 @@ const SearchFilters: React.FC<SearchFiltersProps> = ({
           : "w-full pt-2"
       }>
          <button 
+           type="button"
            onClick={handleReset}
-           className={`rounded-lg border border-[#333] bg-[#1a1a1a] text-gray-400 text-sm font-bold hover:bg-white/5 hover:text-white hover:border-gray-500 transition-all flex items-center gap-2 justify-center ${
+           className={`rounded-lg border border-white/10 bg-surface text-gray-400 text-sm font-bold hover:bg-white/5 hover:text-white hover:border-white/20 transition-all flex items-center gap-2 justify-center ${
              layout === 'row' ? "px-6 py-2.5 flex-1 lg:flex-none" : "w-full py-3"
            }`}
          >

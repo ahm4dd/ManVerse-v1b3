@@ -1551,35 +1551,78 @@ export default class MangaFireScraper implements IScraper {
 
     if (images.length === 0) {
       if (hid) {
-        const captureListFromPage = async () => {
+        const matchesListResponseUrl = (responseUrl: string) => {
+          if (!listPath) return false;
           try {
-            const responsePromise = page.waitForResponse(
-              (resp) => resp.url().includes(listPath),
-              { timeout: Math.min(6000, this.config.timeout) },
-            );
+            const parsed = new URL(responseUrl);
+            const normalizedPath = normalizePath(parsed.pathname);
+            if (normalizedPath === normalizePath(listPath)) {
+              return true;
+            }
+            return normalizedPath.includes(`/ajax/read/${hid}/chapter/`);
+          } catch {
+            return responseUrl.includes(listPath);
+          }
+        };
+
+        const parseListResponse = async (response: HTTPResponse | null) => {
+          if (!response) return '';
+          let text = '';
+          try {
+            text = await response.text();
+          } catch {
+            text = '';
+          }
+          if (!text) return '';
+          try {
+            const payload = JSON.parse(text);
+            return this.unwrapHtmlResult(payload) || text;
+          } catch {
+            return text;
+          }
+        };
+
+        const captureListFromPage = async () => {
+          const waitForListResponse = () =>
+            page
+              .waitForResponse((resp) => matchesListResponseUrl(resp.url()), {
+                timeout: Math.min(9000, this.config.timeout),
+              })
+              .then((response) => parseListResponse(response))
+              .catch(() => '');
+
+          const triggerListRequest = async () => {
             await page.evaluate(() => {
-              const button = document.querySelector('button.number-toggler') as HTMLElement | null;
-              if (button) {
+              const selectors = [
+                'button.number-toggler',
+                '.number-toggler',
+                'button[data-name="chap"]',
+                '.tab-button[data-name="chap"]',
+              ];
+              for (const selector of selectors) {
+                const button = document.querySelector(selector) as HTMLElement | null;
+                if (!button) continue;
+                button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+                button.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
                 button.click();
               }
             });
-            const response = await responsePromise;
-            let text = '';
+          };
+
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            const responsePromise = waitForListResponse();
             try {
-              text = await response.text();
+              await triggerListRequest();
             } catch {
-              text = '';
+              // Ignore click failures and keep fallback flow running.
             }
-            if (!text) return '';
-            try {
-              const payload = JSON.parse(text);
-              return this.unwrapHtmlResult(payload) || text;
-            } catch {
-              return text;
+            const listResponse = unwrapListHtml(await responsePromise);
+            if (listResponse) {
+              return listResponse;
             }
-          } catch {
-            return '';
+            await this.sleep(120);
           }
+          return '';
         };
         let listHtml = '';
         if (lastListUrl.includes(listPath) && lastListHtml) {
@@ -1587,9 +1630,6 @@ export default class MangaFireScraper implements IScraper {
         }
         if (!listHtml) {
           listHtml = await captureListFromPage();
-          if (!listHtml) {
-            console.warn('[MangaFire] Chapter list not captured from page');
-          }
         }
 
         let listVrf = '';
@@ -1654,6 +1694,10 @@ export default class MangaFireScraper implements IScraper {
           } else {
             listHtml = await attemptListFetch(false);
           }
+        }
+
+        if (!listHtml) {
+          console.warn(`[MangaFire] Chapter list not captured after fallbacks ${listPath}`);
         }
 
         if (listHtml) {

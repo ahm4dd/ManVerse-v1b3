@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Series } from '../types';
 import { StarIcon } from './Icons';
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 import { Providers, isProviderSource, providerShortLabel } from '../lib/providers';
+import { getCardEntranceMotion, MOTION_EASE } from '../lib/motion';
+import { useGsapCardHover } from '../hooks/useGsapCardHover';
 
 interface SeriesCardProps {
   series: Series;
@@ -52,7 +54,10 @@ const getStatusLabel = (status: string) => {
 }
 
 const SeriesCard: React.FC<SeriesCardProps> = ({ series, onClick, index = 0, layoutId }) => {
+  const reducedMotion = useReducedMotion();
+  const entranceMotion = getCardEntranceMotion(index, Boolean(reducedMotion));
   const relativeTime = timeAgo(series.updatedAt);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   let latestLabel = series.latestChapter;
   const resolvedLayoutId = layoutId ?? `series-${series.id}`;
   const isProviderSeries = series.source && isProviderSource(series.source);
@@ -78,36 +83,44 @@ const SeriesCard: React.FC<SeriesCardProps> = ({ series, onClick, index = 0, lay
       latestLabel = 'Updated';
     }
   }
+  useGsapCardHover(cardRef, {
+    disabled: Boolean(reducedMotion),
+  });
 
   return (
     <motion.div 
+      ref={cardRef}
       layoutId={resolvedLayoutId}
       className="group relative cursor-pointer flex flex-col gap-2.5"
       onClick={() => onClick(series)}
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ 
-        delay: index * 0.05, // Staggered entrance
-        duration: 0.5,
-        ease: "easeOut" 
-      }}
-      whileHover={{ y: -5 }}
+      initial={entranceMotion.initial}
+      animate={entranceMotion.animate}
+      transition={entranceMotion.transition}
+      whileHover={entranceMotion.whileHover}
     >
       <motion.div 
         className="relative aspect-[2/3] w-full overflow-hidden rounded-2xl bg-surfaceHighlight shadow-lg border border-white/5"
-        whileHover={{ 
-          scale: 1.02,
-          boxShadow: "0 20px 25px -5px rgb(0 0 0 / 0.3), 0 8px 10px -6px rgb(0 0 0 / 0.3)"
-        }}
-        transition={{ type: "spring", stiffness: 300, damping: 20 }}
+        whileHover={
+          reducedMotion
+            ? undefined
+            : {
+                scale: 1.02,
+                boxShadow: '0 20px 25px -5px rgb(0 0 0 / 0.3), 0 8px 10px -6px rgb(0 0 0 / 0.3)',
+              }
+        }
+        transition={{ duration: reducedMotion ? 0.12 : 0.24, ease: MOTION_EASE.standard }}
       >
         <img
           src={series.image}
           alt={series.title}
-          className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110"
+          className="h-full w-full object-cover transition-transform duration-700"
+          data-gsap-card-image
           loading="lazy"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-60" />
+        <div
+          className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-60"
+          data-gsap-card-sheen
+        />
         
         {/* Floating Status Badge (Top Left) */}
         {showStatusBadge && series.status && (

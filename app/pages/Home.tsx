@@ -29,28 +29,27 @@ import {
   type ProviderErrorInfo,
   type ProviderSearchStatus,
 } from '../lib/provider-status';
+import type { View } from '../lib/navigation';
+import { useGsapReveal } from '../hooks/useGsapReveal';
+import type { ContinueItem, HomeTab } from './home/types';
+import {
+  ACTIVE_WINDOW_MS,
+  HOME_STATE_KEY,
+  HOME_TABS,
+  PREFETCH_CACHE_KEY,
+  PREFETCH_TTL_MS,
+  SEARCH_DEBOUNCE_MS,
+} from './home/constants';
+import { parseChapterNumber, sortProviderSearchResults } from './home/utils';
 
 interface HomeProps {
-  onNavigate: (view: string, data?: any) => void;
-  user?: any;
+  onNavigate: (view: View, data?: unknown) => void;
+  user?: { id: number } | null;
   // Global Search Props
   globalSearchQuery: string;
   globalFilters: FilterState;
   globalSearchSource: Source;
   toggleFilters: () => void;
-}
-
-interface ContinueItem {
-  id: string; // Series ID
-  anilistId?: string;
-  providerSeriesId?: string;
-  title: string;
-  image: string;
-  chapterNumber: string | number;
-  chapterId?: string; // If available (Local History)
-  timestamp: number;
-  source: Source;
-  progressSource: 'AniList' | 'Local';
 }
 
 const Home: React.FC<HomeProps> = ({ 
@@ -72,7 +71,7 @@ const Home: React.FC<HomeProps> = ({
   const [loading, setLoading] = useState(true);
   
   // View/Filter States for default view
-  const [activeTab, setActiveTab] = useState<'Newest' | 'Popular' | 'Top Rated'>('Newest');
+  const [activeTab, setActiveTab] = useState<HomeTab>('Newest');
   const [tabPages, setTabPages] = useState({ Newest: 1, Popular: 1, TopRated: 1 });
   const [tabHasMore, setTabHasMore] = useState({ Newest: true, Popular: true, TopRated: true });
   const [tabLoadingMore, setTabLoadingMore] = useState({ Newest: false, Popular: false, TopRated: false });
@@ -108,23 +107,10 @@ const Home: React.FC<HomeProps> = ({
   const prefetchCacheRef = useRef<Record<string, number>>({});
   const searchAllProvidersTokenRef = useRef(0);
 
-  const PREFETCH_CACHE_KEY = 'manverse_smart_prefetch_v1';
-  const PREFETCH_TTL_MS = 12 * 60 * 60 * 1000;
-  const ACTIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-  const HOME_STATE_KEY = 'manverse_home_state_v2';
-  const SEARCH_DEBOUNCE_MS = 350;
   const scrollYRef = useRef(0);
   const restoredSearchKeyRef = useRef<string | null>(null);
   const isPhoneLayout = useMediaQuery('(max-width: 768px)');
-
-  const parseChapterNumber = (value?: string | number) => {
-    if (value === undefined || value === null) return null;
-    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-    const cleaned = value.replace(/[^0-9.]/g, '');
-    if (!cleaned) return null;
-    const parsed = Number.parseFloat(cleaned);
-    return Number.isFinite(parsed) ? parsed : null;
-  };
+  const pageRef = useRef<HTMLDivElement | null>(null);
 
   // Check if filters are active (dirty)
   const isFiltersDirty = 
@@ -179,6 +165,9 @@ const Home: React.FC<HomeProps> = ({
       providerStatusList.filter((provider) => provider.status === 'failed' && provider.error),
     [providerStatusList],
   );
+  useGsapReveal(pageRef, {
+    dependencies: [isDiscoveryMode, loading, activeTab, searchContextKey],
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -500,11 +489,11 @@ const Home: React.FC<HomeProps> = ({
           
           const localMatch = localMap.get(aniListId) || localMap.get(title.toLowerCase());
           
-          let chapterNum = entry.progress;
-          let chapterId = undefined;
+          let chapterNum: string | number = entry.progress;
+          let chapterId: string | undefined = undefined;
           let progressSource: 'AniList' | 'Local' = 'AniList';
           let timestamp = entry.updatedAt * 1000;
-          let providerSeriesId = undefined;
+          let providerSeriesId: string | undefined = undefined;
           let source: Source = 'AniList';
 
           if (localMatch) {
@@ -700,24 +689,6 @@ const Home: React.FC<HomeProps> = ({
          sort: apiSort
       };
 
-      const sortProviderResults = (items: Series[]) => {
-        const parseChapter = (value?: string) => {
-          if (!value) return 0;
-          const match = value.match(/(\d+(?:\.\d+)?)/);
-          return match ? Number.parseFloat(match[1]) : 0;
-        };
-        if (globalFilters.sort === 'Chapters (High)') {
-          return [...items].sort((a, b) => parseChapter(b.latestChapter) - parseChapter(a.latestChapter));
-        }
-        if (globalFilters.sort === 'Chapters (Low)') {
-          return [...items].sort((a, b) => parseChapter(a.latestChapter) - parseChapter(b.latestChapter));
-        }
-        if (globalFilters.sort === 'Title') {
-          return [...items].sort((a, b) => a.title.localeCompare(b.title));
-        }
-        return items;
-      };
-
       let results: Series[] = [];
       if (globalSearchSource === 'AllProviders') {
         await searchAllProviders(globalSearchQuery.trim(), page);
@@ -728,7 +699,7 @@ const Home: React.FC<HomeProps> = ({
           setSearchProviderStatuses({ [globalSearchSource]: 'pending' });
           setSearchProviderErrors({});
           const meta = await api.searchProviderSeriesMeta(globalSearchQuery, globalSearchSource, page);
-          results = sortProviderResults(meta.results);
+          results = sortProviderSearchResults(meta.results, globalFilters.sort);
           setSearchResults(results);
           setSearchHasMore(meta.hasNextPage);
           setSearchError(null);
@@ -852,7 +823,7 @@ const Home: React.FC<HomeProps> = ({
     onNavigate('details', detailsPayload);
   };
 
-  const loadTabPage = async (tab: 'Newest' | 'Popular' | 'Top Rated', page: number) => {
+  const loadTabPage = async (tab: HomeTab, page: number) => {
     const tabKey = tab === 'Top Rated' ? 'TopRated' : tab;
     const cached = tabPageCacheRef.current[tabKey]?.[page];
     if (cached) {
@@ -899,19 +870,7 @@ const Home: React.FC<HomeProps> = ({
     setSearchPage(page);
     if (cache) {
       if (isProviderSource(globalSearchSource)) {
-        const parseChapter = (value?: string) => {
-          if (!value) return 0;
-          const match = value.match(/(\d+(?:\.\d+)?)/);
-          return match ? Number.parseFloat(match[1]) : 0;
-        };
-        let nextResults = cache;
-        if (globalFilters.sort === 'Chapters (High)') {
-          nextResults = [...cache].sort((a, b) => parseChapter(b.latestChapter) - parseChapter(a.latestChapter));
-        } else if (globalFilters.sort === 'Chapters (Low)') {
-          nextResults = [...cache].sort((a, b) => parseChapter(a.latestChapter) - parseChapter(b.latestChapter));
-        } else if (globalFilters.sort === 'Title') {
-          nextResults = [...cache].sort((a, b) => a.title.localeCompare(b.title));
-        }
+        const nextResults = sortProviderSearchResults(cache, globalFilters.sort);
         setSearchResults(nextResults);
       } else {
         setSearchResults(cache);
@@ -978,7 +937,10 @@ const Home: React.FC<HomeProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] min-h-app pb-20 px-4 sm:px-6 lg:px-8 max-w-[1800px] mx-auto pt-4 sm:pt-6">
+    <div
+      ref={pageRef}
+      className="min-h-[100dvh] min-h-app pb-20 px-4 sm:px-6 lg:px-8 max-w-[1800px] mx-auto pt-4 sm:pt-6"
+    >
       
       {/* 1. Hero Carousel (Only on default view) */}
       {!isDiscoveryMode && trending.length > 0 && (
@@ -987,6 +949,7 @@ const Home: React.FC<HomeProps> = ({
            animate={{ opacity: 1, y: 0 }}
            transition={{ duration: 0.6, ease: "easeOut" }}
            className="mb-8"
+           data-gsap-reveal
            style={
              isPhoneLayout
                ? undefined
@@ -1012,6 +975,7 @@ const Home: React.FC<HomeProps> = ({
                  initial={{ opacity: 0, y: 20 }}
                  animate={{ opacity: 1, y: 0 }}
                  className="mb-8"
+                 data-gsap-reveal
                >
                   <div className="mb-5 flex items-end justify-between">
                      <div>
@@ -1087,6 +1051,7 @@ const Home: React.FC<HomeProps> = ({
                  initial={{ opacity: 0, y: 20 }}
                  animate={{ opacity: 1, y: 0 }}
                  className="mb-8"
+                 data-gsap-reveal
                >
                   <div className="mb-5 flex items-end justify-between">
                      <div>
@@ -1166,15 +1131,16 @@ const Home: React.FC<HomeProps> = ({
                animate={{ opacity: 1 }}
                transition={{ delay: 0.2 }}
                className="space-y-6"
+               data-gsap-reveal
             >
                {/* Tab Filters (Only if NOT in discovery mode) */}
                {!isDiscoveryMode && (
                  <div className="flex flex-col gap-4 border-b border-white/5 pb-4">
                     <div className="flex items-center gap-6 overflow-x-auto scrollbar-hide">
-                        {['Newest', 'Popular', 'Top Rated'].map(tab => (
+                        {HOME_TABS.map((tab) => (
                             <button 
                             key={tab}
-                            onClick={() => setActiveTab(tab as any)}
+                            onClick={() => setActiveTab(tab)}
                             className={`text-lg font-bold whitespace-nowrap transition-colors border-b-2 pb-1 ${
                                 activeTab === tab 
                                 ? 'text-white border-primary' 

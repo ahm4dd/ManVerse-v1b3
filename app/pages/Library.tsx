@@ -9,11 +9,131 @@ import GenreCard from '../components/GenreCard';
 import EditEntryModal from '../components/EditEntryModal';
 import SearchFilters, { FilterState } from '../components/SearchFilters';
 import { motion, AnimatePresence } from 'framer-motion';
+import type { View } from '../lib/navigation';
 
 interface LibraryProps {
-  onNavigate: (view: string, data?: any) => void;
-  user: any;
+  onNavigate: (view: View, data?: unknown) => void;
+  user: LibraryUser | null;
 }
+
+type LibraryUser = {
+  id: number;
+  name?: string;
+  about?: string | null;
+  bannerImage?: string | null;
+  avatar?: {
+    large?: string | null;
+  };
+};
+
+type LibraryMedia = {
+  id: number;
+  title: {
+    romaji?: string | null;
+    english?: string | null;
+  };
+  coverImage: {
+    extraLarge?: string | null;
+    large?: string | null;
+    medium?: string | null;
+  };
+  bannerImage?: string | null;
+  status?: string | null;
+  genres?: string[];
+  format?: string | null;
+  countryOfOrigin?: string | null;
+  chapters?: number | null;
+  updatedAt?: number | null;
+};
+
+type LibraryEntry = {
+  id: number;
+  status?: string | null;
+  score?: number | null;
+  progress?: number | null;
+  progressVolumes?: number | null;
+  updatedAt?: number | null;
+  createdAt?: number | null;
+  media: LibraryMedia;
+};
+
+type LibraryCollection = {
+  lists: Array<{
+    name?: string;
+    entries: LibraryEntry[];
+  }>;
+};
+
+type ActivityPoint = {
+  date: number;
+  amount: number;
+  level?: number;
+};
+
+type ActivityFeedItem = {
+  id: number;
+  status: string;
+  progress?: number | string;
+  createdAt: number;
+  media?: {
+    id: number;
+    title?: { userPreferred?: string };
+    coverImage?: { medium?: string };
+  } | null;
+};
+
+type GenreStat = {
+  genre: string;
+  count: number;
+  meanScore: number | null;
+  minutesRead: number;
+  chaptersRead: number;
+};
+
+type StatusStat = {
+  status: string;
+  count: number;
+  meanScore: number | null;
+  chaptersRead: number;
+};
+
+type FormatStat = {
+  format: string;
+  count: number;
+};
+
+type CountryStat = {
+  country: string;
+  count: number;
+};
+
+type LibraryStats = {
+  count: number;
+  chaptersRead: number;
+  volumesRead: number;
+  meanScore: number | null;
+  standardDeviation: number | null;
+  minutesRead: number;
+  genres: GenreStat[];
+  statuses: StatusStat[];
+  formats: FormatStat[];
+  countries: CountryStat[];
+};
+
+type UserStatsResponse = {
+  statistics?: {
+    manga?: LibraryStats | null;
+  };
+  stats?: {
+    mangaActivityHistory?: ActivityPoint[];
+    activityHistory?: ActivityPoint[];
+  };
+};
+
+type ListFilter = 'Reading' | 'Planning' | 'Completed' | 'Paused' | 'Dropped';
+type ActiveTab = 'Overview' | 'Manga List' | 'Stats' | 'Offline';
+const LIST_FILTERS: ListFilter[] = ['Reading', 'Planning', 'Completed', 'Paused', 'Dropped'];
+const NAV_TABS: ActiveTab[] = ['Overview', 'Manga List', 'Stats', 'Offline'];
 
 function formatTimeAgo(timestamp?: number | null): string {
   if (!timestamp) return 'Unknown';
@@ -41,7 +161,7 @@ function formatBytes(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
-function buildActivityHistoryFromEntries(entries: any[]) {
+function buildActivityHistoryFromEntries(entries: LibraryEntry[]): ActivityPoint[] {
   const counts = new Map<number, number>();
   for (const entry of entries) {
     const updatedAt = entry.updatedAt;
@@ -63,7 +183,7 @@ function buildActivityHistoryFromEntries(entries: any[]) {
   return history;
 }
 
-function buildStatsFromEntries(entries: any[]) {
+function buildStatsFromEntries(entries: LibraryEntry[]): LibraryStats {
   const scores: number[] = [];
   const genres = new Map<string, { count: number; scoreTotal: number; scoreCount: number; chaptersRead: number }>();
   const statuses = new Map<
@@ -165,20 +285,20 @@ function buildStatsFromEntries(entries: any[]) {
 }
 
 const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
-  const [fullLibrary, setFullLibrary] = useState<any>(null);
-  const [userStats, setUserStats] = useState<any>(null);
-  const [userActivity, setUserActivity] = useState<any[]>([]);
+  const [fullLibrary, setFullLibrary] = useState<LibraryCollection | null>(null);
+  const [userStats, setUserStats] = useState<UserStatsResponse | null>(null);
+  const [userActivity, setUserActivity] = useState<ActivityFeedItem[]>([]);
   const [loading, setLoading] = useState(true);
   
   // Tabs
-  const [activeTab, setActiveTab] = useState<'Overview' | 'Manga List' | 'Stats' | 'Offline'>('Overview');
-  const [listFilter, setListFilter] = useState('Reading'); // For Manga List tab
+  const [activeTab, setActiveTab] = useState<ActiveTab>('Overview');
+  const [listFilter, setListFilter] = useState<ListFilter>('Reading'); // For Manga List tab
 
   const [offlineSeries, setOfflineSeries] = useState<DownloadedSeries[]>([]);
   const [offlineLoading, setOfflineLoading] = useState(false);
   
   // Edit Modal State
-  const [editingEntry, setEditingEntry] = useState<{entry: any, media: any} | null>(null);
+  const [editingEntry, setEditingEntry] = useState<{ entry: LibraryEntry; media: LibraryMedia } | null>(null);
   const [localProgress, setLocalProgress] = useState<Record<number, number>>({});
   const [progressUpdating, setProgressUpdating] = useState<Record<number, boolean>>({});
 
@@ -205,12 +325,12 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
            if (libResult.status === 'fulfilled') {
              setFullLibrary(libResult.value);
            }
-           if (statsResult.status === 'fulfilled') {
-             setUserStats(statsResult.value);
-           }
-           if (activityResult.status === 'fulfilled') {
-             setUserActivity(activityResult.value || []);
-           }
+	           if (statsResult.status === 'fulfilled') {
+	             setUserStats(statsResult.value as UserStatsResponse);
+	           }
+	           if (activityResult.status === 'fulfilled') {
+	             setUserActivity((activityResult.value as ActivityFeedItem[]) || []);
+	           }
         } catch (e) {
           console.error(e);
         }
@@ -243,7 +363,7 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
 
   const flattenedEntries = useMemo(() => {
      if (!fullLibrary?.lists) return [];
-     return fullLibrary.lists.flatMap((list: any) => list.entries ?? []);
+     return fullLibrary.lists.flatMap((list) => list.entries ?? []);
   }, [fullLibrary]);
 
   const derivedStats = useMemo(() => {
@@ -270,10 +390,11 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
   const getGenreImages = (genreName: string) => {
      if (!fullLibrary?.lists) return [];
      const images: string[] = [];
-     fullLibrary.lists.forEach((list: any) => {
-        list.entries.forEach((entry: any) => {
+     fullLibrary.lists.forEach((list) => {
+        list.entries.forEach((entry) => {
            if (entry.media.genres?.includes(genreName) && images.length < 4) {
-              if (entry.media.coverImage.extraLarge) images.push(entry.media.coverImage.extraLarge);
+              const image = entry.media.coverImage.extraLarge;
+              if (image) images.push(image);
            }
         });
      });
@@ -285,8 +406,8 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
      const genres = new Set<string>();
      genres.add('All');
      if (fullLibrary?.lists) {
-        fullLibrary.lists.forEach((list: any) => {
-           list.entries.forEach((entry: any) => {
+        fullLibrary.lists.forEach((list) => {
+           list.entries.forEach((entry) => {
               entry.media.genres?.forEach((g: string) => genres.add(g));
            });
         });
@@ -296,7 +417,7 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
 
   // Process Library for List View
   const processedLists = useMemo(() => {
-    const lists: Record<string, any[]> = {
+    const lists: Record<ListFilter, LibraryEntry[]> = {
        'Reading': [],
        'Planning': [],
        'Completed': [],
@@ -304,11 +425,16 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
        'Dropped': [],
     };
     if (fullLibrary?.lists) {
-       fullLibrary.lists.forEach((list: any) => {
-          let key = list.name;
-          if (key === 'Current') key = 'Reading';
-          if (key === 'Repeating') key = 'Reading';
-          if (lists[key]) lists[key] = [...lists[key], ...list.entries];
+       fullLibrary.lists.forEach((list) => {
+          const keyName = list.name ?? '';
+          let key: ListFilter | null = null;
+          if (keyName === 'Current' || keyName === 'Repeating' || keyName === 'Reading') key = 'Reading';
+          if (keyName === 'Planning') key = 'Planning';
+          if (keyName === 'Completed') key = 'Completed';
+          if (keyName === 'Paused') key = 'Paused';
+          if (keyName === 'Dropped') key = 'Dropped';
+          if (!key) return;
+          lists[key] = [...lists[key], ...list.entries];
        });
     }
     return lists;
@@ -320,7 +446,7 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
      // 1. Text Search
      if (searchQuery) {
         const q = searchQuery.toLowerCase();
-        entries = entries.filter((e: any) => 
+        entries = entries.filter((e) => 
            e.media.title.english?.toLowerCase().includes(q) || 
            e.media.title.romaji?.toLowerCase().includes(q)
         );
@@ -328,59 +454,59 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
 
      // 2. Filters
      if (filters.format !== 'All') {
-        entries = entries.filter((e: any) => e.media.format === filters.format.toUpperCase().replace(' ', '_'));
+        entries = entries.filter((e) => e.media.format === filters.format.toUpperCase().replace(' ', '_'));
      }
      if (filters.status !== 'All') {
-        entries = entries.filter((e: any) => e.media.status === filters.status.toUpperCase().replace(' ', '_'));
+        entries = entries.filter((e) => e.media.status === filters.status.toUpperCase().replace(' ', '_'));
      }
      if (filters.genre !== 'All') {
-        entries = entries.filter((e: any) => e.media.genres?.includes(filters.genre));
+        entries = entries.filter((e) => e.media.genres?.includes(filters.genre));
      }
      if (filters.country !== 'All') {
-        entries = entries.filter((e: any) => e.media.countryOfOrigin === filters.country);
+        entries = entries.filter((e) => e.media.countryOfOrigin === filters.country);
      }
 
      // 3. Sorting
-     entries.sort((a: any, b: any) => {
+     entries.sort((a, b) => {
         switch (filters.sort) {
            case 'Title':
-              const tA = a.media.title.english || a.media.title.romaji;
-              const tB = b.media.title.english || b.media.title.romaji;
+              const tA = a.media.title.english || a.media.title.romaji || '';
+              const tB = b.media.title.english || b.media.title.romaji || '';
               return tA.localeCompare(tB);
            case 'Score':
-              return b.score - a.score;
+              return (b.score ?? 0) - (a.score ?? 0);
            case 'Progress':
-              return b.progress - a.progress;
+              return (b.progress ?? 0) - (a.progress ?? 0);
            case 'Last Updated':
-              return b.updatedAt - a.updatedAt;
+              return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
            case 'Last Added':
               // Assuming ID correlates with addition order roughly if createdAt missing in this query scope
               // Ideally use createdAt from API
               return b.id - a.id; 
            case 'Popularity':
               // Not available in user list query usually, fallback to score
-              return b.score - a.score;
+              return (b.score ?? 0) - (a.score ?? 0);
            default: // Last Updated default
-              return b.updatedAt - a.updatedAt;
+              return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
         }
      });
 
      return entries;
   }, [processedLists, listFilter, searchQuery, filters]);
 
-  const openEditModal = (entry: any) => {
+  const openEditModal = (entry: LibraryEntry) => {
      setEditingEntry({
        entry,
        media: entry.media
      });
   };
 
-  const getProgressValue = (entry: any) => {
+  const getProgressValue = (entry: LibraryEntry) => {
     const mediaId = entry.media.id;
     return localProgress[mediaId] ?? entry.progress ?? 0;
   };
 
-  const updateProgressValue = async (entry: any, nextProgress: number) => {
+  const updateProgressValue = async (entry: LibraryEntry, nextProgress: number) => {
     const mediaId = entry.media.id;
     const maxChapters = typeof entry.media.chapters === 'number' ? entry.media.chapters : Infinity;
     const clamped = Math.max(0, Math.min(nextProgress, maxChapters));
@@ -392,11 +518,11 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
     setProgressUpdating((prev) => ({ ...prev, [mediaId]: false }));
 
     if (success) {
-      setFullLibrary((prev: any) => {
+      setFullLibrary((prev) => {
         if (!prev?.lists) return prev;
-        const updatedLists = prev.lists.map((list: any) => ({
+        const updatedLists = prev.lists.map((list) => ({
           ...list,
-          entries: list.entries.map((item: any) => {
+          entries: list.entries.map((item) => {
             if (item.media.id !== mediaId) return item;
             return {
               ...item,
@@ -416,7 +542,7 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
     }
   };
 
-  const handleQuickProgress = (entry: any, delta: number) => {
+  const handleQuickProgress = (entry: LibraryEntry, delta: number) => {
     const current = getProgressValue(entry);
     const next = current + delta;
     if (next < 0) return;
@@ -455,8 +581,8 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
             <div className="absolute inset-0 bg-gradient-to-t from-background via-background/20 to-transparent" />
          </div>
          
-         <div className="absolute bottom-0 left-0 w-full px-4 md:px-8 pb-6 flex items-end gap-6">
-            <img src={user.avatar.large} className="w-28 h-28 md:w-40 md:h-40 rounded-xl border-4 border-background shadow-2xl" />
+	         <div className="absolute bottom-0 left-0 w-full px-4 md:px-8 pb-6 flex items-end gap-6">
+	            <img src={user.avatar?.large || '/logo.png'} className="w-28 h-28 md:w-40 md:h-40 rounded-xl border-4 border-background shadow-2xl" />
             <div className="mb-2">
                <h1 className="text-3xl md:text-5xl font-black text-white">{user.name}</h1>
                {user.about && <div className="text-sm text-gray-300 mt-2 max-w-2xl line-clamp-2 md:line-clamp-none" dangerouslySetInnerHTML={{__html: user.about}} />}
@@ -464,16 +590,16 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
          </div>
       </div>
 
-      {/* 2. Navigation Tabs */}
-      <div className="bg-surface/80 backdrop-blur border-b border-white/5 px-4 md:px-8">
-         <div className="flex gap-8">
-            {['Overview', 'Manga List', 'Stats', 'Offline'].map(tab => (
-               <button 
-                 key={tab}
-                 onClick={() => setActiveTab(tab as any)}
-                 className={`py-4 text-sm md:text-base font-bold transition-all border-b-2 ${activeTab === tab ? 'border-primary text-white' : 'border-transparent text-gray-400 hover:text-white'}`}
-               >
-                 {tab}
+	      {/* 2. Navigation Tabs */}
+	      <div className="bg-surface/80 backdrop-blur border-b border-white/5 px-4 md:px-8">
+	         <div className="flex gap-8">
+	            {NAV_TABS.map((tab) => (
+	               <button 
+	                 key={tab}
+	                 onClick={() => setActiveTab(tab)}
+	                 className={`py-4 text-sm md:text-base font-bold transition-all border-b-2 ${activeTab === tab ? 'border-primary text-white' : 'border-transparent text-gray-400 hover:text-white'}`}
+	               >
+	                 {tab}
                </button>
             ))}
          </div>
@@ -538,15 +664,15 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
                </div>
 
                {/* Right: List Content */}
-               <div className="flex-1 w-full">
-                 {/* Toolbar */}
-                 <div className="flex flex-col md:flex-row justify-between items-center gap-4 mb-6">
-                    <div className="flex bg-surfaceHighlight rounded-lg p-1 w-full md:w-auto overflow-x-auto">
-                       {Object.keys(processedLists).map(key => (
-                          <button
-                            key={key}
-                            onClick={() => setListFilter(key)}
-                            className={`px-4 py-2 text-sm font-bold rounded-md transition-all whitespace-nowrap ${listFilter === key ? 'bg-white/10 text-white shadow-sm' : 'text-gray-400 hover:text-white'}`}
+	               <div className="flex-1 w-full">
+	                 {/* Toolbar */}
+	                 <div className="flex flex-col md:flex-row justify-between items-center gap-4 mb-6">
+	                    <div className="flex bg-surfaceHighlight rounded-lg p-1 w-full md:w-auto overflow-x-auto">
+	                       {LIST_FILTERS.map((key) => (
+	                          <button
+	                            key={key}
+	                            onClick={() => setListFilter(key)}
+	                            className={`px-4 py-2 text-sm font-bold rounded-md transition-all whitespace-nowrap ${listFilter === key ? 'bg-white/10 text-white shadow-sm' : 'text-gray-400 hover:text-white'}`}
                           >
                             {key}
                           </button>
@@ -573,12 +699,12 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
                     </div>
                  </div>
 
-                 {/* Grid View */}
-                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-                    {currentListEntries.map((entry: any) => {
-                       const title = entry.media.title.english || entry.media.title.romaji;
-                       const latestCh = entry.media.status === 'FINISHED' ? entry.media.chapters : null;
-                       const lastReadAgo = formatTimeAgo(entry.updatedAt ?? entry.createdAt);
+	                 {/* Grid View */}
+	                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+	                    {currentListEntries.map((entry) => {
+	                       const title = entry.media.title.english || entry.media.title.romaji;
+	                       const latestCh = entry.media.status === 'FINISHED' ? entry.media.chapters : null;
+	                       const lastReadAgo = formatTimeAgo(entry.updatedAt ?? entry.createdAt);
                        const latestUpdateAgo = formatTimeAgo(entry.media.updatedAt ?? entry.updatedAt);
                        const progressValue = getProgressValue(entry);
                        const maxChapters =
@@ -763,15 +889,15 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
                   {/* Format Distribution Chart (CSS Circles) */}
                   <div className="bg-[#151f2e] p-6 rounded-2xl border border-white/5">
                      <h3 className="text-sm font-bold text-gray-400 mb-6">Format Distribution</h3>
-                     <div className="flex items-center justify-center gap-6">
-                        <div className="w-32 h-32 rounded-full border-[12px] border-primary flex items-center justify-center bg-primary/5">
-                           <span className="text-xl font-bold text-white">Manga</span>
-                        </div>
-                        <div className="space-y-2">
-                           {stats?.formats?.map((f: any) => (
-                             <div key={f.format} className="flex items-center gap-2 text-xs">
-                                <div className="w-3 h-3 rounded-full bg-primary" />
-                                <span className="text-gray-300">{f.format}</span>
+	                     <div className="flex items-center justify-center gap-6">
+	                        <div className="w-32 h-32 rounded-full border-[12px] border-primary flex items-center justify-center bg-primary/5">
+	                           <span className="text-xl font-bold text-white">Manga</span>
+	                        </div>
+	                        <div className="space-y-2">
+	                           {stats?.formats?.map((f) => (
+	                             <div key={f.format} className="flex items-center gap-2 text-xs">
+	                                <div className="w-3 h-3 rounded-full bg-primary" />
+	                                <span className="text-gray-300">{f.format}</span>
                                 <span className="font-bold text-white ml-auto">{f.count}</span>
                              </div>
                            ))}
@@ -780,14 +906,14 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
                   </div>
 
                   {/* Status Distribution (Bars) */}
-                  <div className="bg-[#151f2e] p-6 rounded-2xl border border-white/5 col-span-2">
-                     <h3 className="text-sm font-bold text-gray-400 mb-6">Status Distribution</h3>
-                     <div className="space-y-4">
-                        {stats?.statuses?.map((s: any) => {
-                           const max = Math.max(...stats.statuses.map((x: any) => x.count));
-                           const pct = (s.count / max) * 100;
-                           const color = s.status === 'CURRENT' ? 'bg-green-500' : s.status === 'COMPLETED' ? 'bg-purple-500' : s.status === 'PLANNING' ? 'bg-blue-500' : 'bg-red-500';
-                           return (
+	                  <div className="bg-[#151f2e] p-6 rounded-2xl border border-white/5 col-span-2">
+	                     <h3 className="text-sm font-bold text-gray-400 mb-6">Status Distribution</h3>
+	                     <div className="space-y-4">
+	                        {stats?.statuses?.map((s) => {
+	                           const max = Math.max(...stats.statuses.map((x) => x.count));
+	                           const pct = (s.count / max) * 100;
+	                           const color = s.status === 'CURRENT' ? 'bg-green-500' : s.status === 'COMPLETED' ? 'bg-purple-500' : s.status === 'PLANNING' ? 'bg-blue-500' : 'bg-red-500';
+	                           return (
                              <div key={s.status} className="group">
                                 <div className="flex justify-between text-xs font-bold mb-1 text-gray-400">
                                    <span className="capitalize">{s.status.toLowerCase()}</span>
@@ -804,13 +930,13 @@ const Library: React.FC<LibraryProps> = ({ onNavigate, user }) => {
                </div>
 
                {/* 2. Genre Cards */}
-               <div>
-                  <h3 className="text-xl font-bold text-white mb-6">Genre Overview</h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-                     {genreStats.map((genre: any) => (
-                        <GenreCard 
-                           key={genre.genre}
-                           genre={genre.genre}
+	               <div>
+	                  <h3 className="text-xl font-bold text-white mb-6">Genre Overview</h3>
+	                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+	                     {genreStats.map((genre) => (
+	                        <GenreCard 
+	                           key={genre.genre}
+	                           genre={genre.genre}
                            count={genre.count}
                            meanScore={genre.meanScore}
                            timeRead={genre.minutesRead}

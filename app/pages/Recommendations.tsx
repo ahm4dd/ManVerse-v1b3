@@ -2,9 +2,10 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Series } from '../types';
 import { anilistApi } from '../lib/anilist';
 import SeriesCard from '../components/SeriesCard';
+import type { View } from '../lib/navigation';
 
 interface RecommendationsProps {
-  onNavigate: (view: string, data?: any) => void;
+  onNavigate: (view: View, data?: unknown) => void;
 }
 
 type RecommendationSectionKey = 'trending' | 'popular' | 'topRated';
@@ -20,7 +21,7 @@ interface RecommendationSectionProps {
   onPageInputChange: (section: RecommendationSectionKey, value: string) => void;
   onPageChange: (section: RecommendationSectionKey, page: number) => void;
   onJumpToPage: (section: RecommendationSectionKey, value: string) => void;
-  onNavigate: (view: string, data?: any) => void;
+  onNavigate: (view: View, data?: unknown) => void;
 }
 
 const RecommendationSection: React.FC<RecommendationSectionProps> = ({
