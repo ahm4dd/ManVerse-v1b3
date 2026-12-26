@@ -12,6 +12,7 @@ import AppShell from './components/AppShell';
 import ScrollToTopButton from './components/ScrollToTopButton';
 import type { SettingsSection } from './pages/settings/config';
 import { resolveDesktopApiUrl, setRuntimeApiUrl } from './lib/api-client';
+import { initDesktopApiBridge } from './lib/api-ready';
 import { getExpectedAniListRedirectUrl } from './lib/anilist-redirect';
 import { ThemeProvider, useTheme, themes, type CustomTheme, type Theme } from './lib/theme';
 import { NotificationProvider, useNotification } from './lib/notifications';
@@ -47,7 +48,7 @@ import { useAppNavigation } from './hooks/useAppNavigation';
 import { useDesktopUpdates } from './hooks/useDesktopUpdates';
 import { useAppChromeLayout } from './hooks/useAppChromeLayout';
 import { useRedirectGuard } from './hooks/useRedirectGuard';
-import { readDesktopBootstrapState, useAuthBootstrap } from './hooks/useAuthBootstrap';
+import { useAuthBootstrap } from './hooks/useAuthBootstrap';
 import { useAniListSession } from './hooks/useAniListSession';
 import { useAppMenus } from './hooks/useAppMenus';
 import { useAuthActions } from './hooks/useAuthActions';
@@ -267,6 +268,10 @@ const AppContent: React.FC = () => {
     return () => window.removeEventListener('keydown', onEscape);
   }, [closeAllMenus, setShowRedirectModal]);
 
+  useEffect(() => {
+    void initDesktopApiBridge();
+  }, []);
+
   useAuthBootstrap({
     setIsVerifying,
     initializeFromParams,
@@ -276,44 +281,6 @@ const AppContent: React.FC = () => {
     refreshRedirectGuard,
     notify,
   });
-
-  useEffect(() => {
-    if (!desktopApi.isAvailable) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const boot = await readDesktopBootstrapState();
-        if (cancelled) return;
-        if (boot) {
-          if (boot.apiUrl) {
-            setRuntimeApiUrl(resolveDesktopApiUrl(boot.apiUrl));
-          }
-          if (boot.lanEnabled === false) {
-            void refreshRedirectGuard({ suppressModal: true });
-            return;
-          }
-          if (boot.lanInfo) {
-            if (boot.lanInfo.apiUrl) {
-              setRuntimeApiUrl(resolveDesktopApiUrl(boot.lanInfo.apiUrl));
-            }
-            void refreshRedirectGuard({ lanInfo: boot.lanInfo, suppressModal: true });
-            return;
-          }
-        }
-        const info = await desktopApi.getLanInfo();
-        if (cancelled) return;
-        if (info?.apiUrl) {
-          setRuntimeApiUrl(resolveDesktopApiUrl(info.apiUrl));
-        }
-        void refreshRedirectGuard({ lanInfo: info, suppressModal: true });
-      } catch {
-        // Ignore LAN info failures during boot.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const openSettingsSection = (section: SettingsSection | null) => {
     setSettingsTargetSection(section);

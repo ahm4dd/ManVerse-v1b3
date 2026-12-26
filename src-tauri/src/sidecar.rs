@@ -268,8 +268,15 @@ impl SidecarSupervisor {
             )
         };
 
-        let port = pick_free_port(&bind_host, PREFERRED_PORT)
-            .map_err(|e| format!("Failed to select free port: {e}"))?;
+        let port = pick_free_port_with_retry(
+            &bind_host,
+            PREFERRED_PORT,
+            10,
+            Duration::from_millis(100),
+            &self.quitting,
+        )
+        .await
+        .map_err(|e| format!("Failed to select free port: {e}"))?;
         let internal_token = self.internal_token();
         let jwt_secret = settings
             .jwt_secret
@@ -301,12 +308,11 @@ impl SidecarSupervisor {
             .env("MANVERSE_INTERNAL_TOKEN", &internal_token)
             .env("JWT_SECRET", &jwt_secret);
 
-        // The sidecar inherits MANVERSE_SOLVER; a value set while building is the fallback
+        // The sidecar inherits MANVERSE_SOLVER; a compile-time value or "auto" is the fallback
         // (docs/solver-plugins.md).
         if std::env::var_os("MANVERSE_SOLVER").is_none() {
-            if let Some(solver) = option_env!("MANVERSE_SOLVER") {
-                cmd.env("MANVERSE_SOLVER", solver);
-            }
+            let solver = option_env!("MANVERSE_SOLVER").unwrap_or("auto");
+            cmd.env("MANVERSE_SOLVER", solver);
         }
 
         if let Some(id) = settings.anilist_client_id.as_deref() {
@@ -321,6 +327,7 @@ impl SidecarSupervisor {
         let mut cors_origins = vec![
             "tauri://localhost".to_string(),
             "https://tauri.localhost".to_string(),
+            "http://tauri.localhost".to_string(),
             "http://localhost:3000".to_string(),
             "http://127.0.0.1:3000".to_string(),
         ];
@@ -601,6 +608,26 @@ pub fn pick_free_port(bind_host: &str, preferred: u16) -> std::io::Result<u16> {
     Ok(fallback.local_addr()?.port())
 }
 
+async fn pick_free_port_with_retry(
+    bind_host: &str,
+    preferred: u16,
+    attempts: usize,
+    delay: Duration,
+    quitting: &AtomicBool,
+) -> std::io::Result<u16> {
+    let max_attempts = attempts.max(1);
+    for attempt in 0..max_attempts {
+        if let Ok(listener) = TcpListener::bind((bind_host, preferred)) {
+            return Ok(listener.local_addr()?.port());
+        }
+        if attempt + 1 < max_attempts && !quitting.load(Ordering::SeqCst) {
+            tokio::time::sleep(delay).await;
+        }
+    }
+    let fallback = TcpListener::bind((bind_host, 0))?;
+    Ok(fallback.local_addr()?.port())
+}
+
 async fn wait_for_health(
     client: &reqwest::Client,
     url: &str,
@@ -686,5 +713,26 @@ mod tests {
         let chosen = pick_free_port("127.0.0.1", busy_port).expect("pick free");
         assert_ne!(chosen, 0);
         assert_ne!(chosen, busy_port);
+    }
+
+    #[tokio::test]
+    async fn pick_free_port_with_retry_reclaims_released_preferred_port() {
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).expect("bind temp");
+        let target_port = occupied.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            drop(occupied);
+        });
+        let quitting = AtomicBool::new(false);
+        let chosen = pick_free_port_with_retry(
+            "127.0.0.1",
+            target_port,
+            10,
+            Duration::from_millis(15),
+            &quitting,
+        )
+        .await
+        .expect("reclaim preferred port");
+        assert_eq!(chosen, target_port);
     }
 }

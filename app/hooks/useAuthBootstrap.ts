@@ -1,27 +1,14 @@
 import { useEffect } from 'react';
 import { anilistApi } from '../lib/anilist';
-import {
-  getApiUrl,
-  getStoredToken,
-  resolveDesktopApiUrl,
-  setRuntimeApiUrl,
-  setRuntimeInternalToken,
-} from '../lib/api-client';
-import { desktopApi, type LanAccessInfo } from '../lib/desktop';
+import { getApiUrl, getStoredToken } from '../lib/api-client';
+import { initDesktopApiBridge, waitForApiReady } from '../lib/api-ready';
+import { desktopApi, type BootstrapState, type LanAccessInfo } from '../lib/desktop';
 import type { RefreshRedirectGuardOptions } from './useRedirectGuard';
 
-export type DesktopBootstrapState = {
-  apiUrl?: string | null;
-  internalToken?: string | null;
-  lanEnabled?: boolean;
+export type DesktopBootstrapState = BootstrapState & {
   lanInfo?: LanAccessInfo | null;
 };
 
-type DesktopApiWithBootstrap = typeof desktopApi & {
-  getBootstrapState?: () => Promise<DesktopBootstrapState | null>;
-};
-
-let inFlightBootstrap: Promise<DesktopBootstrapState | null> | null = null;
 const inFlightAuthClaims = new Map<string, Promise<boolean>>();
 const inFlightClaimErrors = new Map<string, string>();
 
@@ -36,19 +23,49 @@ function extractPairFromHash(hash: string): { pairCode: string | null; cleanedHa
   return { pairCode, cleanedHash: nextRaw ? `#${nextRaw}` : '' };
 }
 
-/**
- * Fetches bundled desktop boot state once across simultaneous callers on mount,
- * returning null when `getBootstrapState` is unavailable (e.g. legacy bridge or tests).
- */
-export async function readDesktopBootstrapState(): Promise<DesktopBootstrapState | null> {
-  const getBootstrapState = (desktopApi as DesktopApiWithBootstrap).getBootstrapState;
-  if (typeof getBootstrapState !== 'function') return null;
-  if (!inFlightBootstrap) {
-    inFlightBootstrap = getBootstrapState().finally(() => {
-      inFlightBootstrap = null;
+function isThreeSegmentJwt(value: string): boolean {
+  const parts = value.trim().split('.');
+  return parts.length === 3 && parts.every((part) => part.length > 0);
+}
+
+function runSingleFlightClaim(
+  claimKey: string,
+  action: () => Promise<void>,
+  fallbackError: string,
+): Promise<{ ok: boolean; error?: string }> {
+  let claimPromise = inFlightAuthClaims.get(claimKey);
+  if (!claimPromise) {
+    claimPromise = (async () => {
+      try {
+        await action();
+        return true;
+      } catch (error) {
+        inFlightClaimErrors.set(
+          claimKey,
+          error instanceof Error ? error.message : fallbackError,
+        );
+        return false;
+      }
+    })();
+    inFlightAuthClaims.set(claimKey, claimPromise);
+    void claimPromise.finally(() => {
+      queueMicrotask(() => {
+        if (inFlightAuthClaims.get(claimKey) === claimPromise) {
+          inFlightAuthClaims.delete(claimKey);
+        }
+        inFlightClaimErrors.delete(claimKey);
+      });
     });
   }
-  return inFlightBootstrap;
+  return claimPromise.then((ok) => ({
+    ok,
+    error: ok ? undefined : inFlightClaimErrors.get(claimKey) ?? fallbackError,
+  }));
+}
+
+/** Reads the desktop bootstrap state through the readiness bridge. */
+export async function readDesktopBootstrapState(): Promise<DesktopBootstrapState | null> {
+  return initDesktopApiBridge();
 }
 
 type NotificationType = 'success' | 'error' | 'info' | 'warning';
@@ -78,27 +95,59 @@ export const useAuthBootstrap = ({
   useEffect(() => {
     let cancelled = false;
 
-    const bootstrap = async () => {
-      if (desktopApi.isAvailable) {
-        try {
-          const boot = await readDesktopBootstrapState();
-          if (cancelled) return;
-          if (boot) {
-            if (boot.apiUrl) setRuntimeApiUrl(resolveDesktopApiUrl(boot.apiUrl));
-            if (boot.internalToken) setRuntimeInternalToken(boot.internalToken);
-          } else {
-            const [apiUrl, internalToken] = await Promise.all([
-              desktopApi.getApiUrl(),
-              desktopApi.getInternalToken(),
-            ]);
-            if (cancelled) return;
-            if (apiUrl) setRuntimeApiUrl(resolveDesktopApiUrl(apiUrl));
-            if (internalToken) setRuntimeInternalToken(internalToken);
-          }
-        } catch {
-          // Ignore desktop bootstrap failures and fall back to defaults.
-        }
+    const applyIncomingDesktopAuth = async (
+      rawValue: string,
+      source: 'boot' | 'ipc' | 'callback',
+    ): Promise<boolean> => {
+      const normalized = rawValue.trim();
+      if (!normalized || cancelled) return false;
+      setIsVerifying(true);
+      if (isThreeSegmentJwt(normalized)) {
+        anilistApi.setToken(normalized);
+        logDesktop('auth.token.set', { source, tokenLength: normalized.length });
+        return true;
       }
+      const { ok, error } = await runSingleFlightClaim(
+        `code:${normalized}`,
+        () => anilistApi.exchangeAuthCode(normalized).then(() => undefined),
+        'Exchange failed',
+      );
+      if (cancelled) return false;
+      if (ok) {
+        logDesktop('auth.code.exchanged', { source, ok: true });
+        return true;
+      }
+      logDesktop('auth.code.failed', { source, message: error || 'Exchange failed' });
+      notify('AniList sign-in code expired or was invalid. Please try again.', 'error');
+      setIsVerifying(false);
+      return false;
+    };
+
+    const unsubAuthCallback = desktopApi.isAvailable
+      ? desktopApi.onAuthCallback?.((tokenOrCode) => {
+          if (!tokenOrCode || cancelled) return;
+          void (async () => {
+            await initDesktopApiBridge();
+            if (cancelled) return;
+            await waitForApiReady();
+            if (cancelled) return;
+            const ok = await applyIncomingDesktopAuth(tokenOrCode, 'callback');
+            if (cancelled) return;
+            if (ok) {
+              await loadUser();
+              if (cancelled) return;
+              setIsVerifying(false);
+            }
+            void refreshRedirectGuard({ autoConfirm: true, suppressModal: !canManageRedirect });
+          })();
+        })
+      : undefined;
+
+    const bootstrap = async () => {
+      const boot = await initDesktopApiBridge();
+      if (cancelled) return;
+      await waitForApiReady();
+      if (cancelled) return;
 
       const params = new URLSearchParams(window.location.search);
       const { pairCode: hashPair, cleanedHash } = extractPairFromHash(window.location.hash || '');
@@ -122,36 +171,12 @@ export const useAuthBootstrap = ({
       });
 
       if (pairCode) {
-        const claimKey = `pair:${pairCode}`;
         setIsVerifying(true);
-        let claimPromise = inFlightAuthClaims.get(claimKey);
-        if (!claimPromise) {
-          claimPromise = (async () => {
-            try {
-              await anilistApi.claimDevicePairing(pairCode);
-              return true;
-            } catch (error) {
-              inFlightClaimErrors.set(
-                claimKey,
-                error instanceof Error
-                  ? error.message
-                  : 'Pairing link expired or already used. Generate a new one on your host PC.',
-              );
-              return false;
-            }
-          })();
-          inFlightAuthClaims.set(claimKey, claimPromise);
-          void claimPromise.finally(() => {
-            queueMicrotask(() => {
-              if (inFlightAuthClaims.get(claimKey) === claimPromise) {
-                inFlightAuthClaims.delete(claimKey);
-              }
-              inFlightClaimErrors.delete(claimKey);
-            });
-          });
-        }
-
-        const ok = await claimPromise;
+        const { ok, error } = await runSingleFlightClaim(
+          `pair:${pairCode}`,
+          () => anilistApi.claimDevicePairing(pairCode).then(() => undefined),
+          'Pairing link expired or already used. Generate a new one on your host PC.',
+        );
         if (cancelled) return;
 
         params.delete('pair');
@@ -170,8 +195,7 @@ export const useAuthBootstrap = ({
           notify('Connected to your AniList account.', 'success');
         } else {
           notify(
-            inFlightClaimErrors.get(claimKey) ||
-              'Pairing link expired or already used. Generate a new one on your host PC.',
+            error || 'Pairing link expired or already used. Generate a new one on your host PC.',
             'error',
           );
           setIsVerifying(false);
@@ -181,34 +205,12 @@ export const useAuthBootstrap = ({
       }
 
       if (code) {
-        const claimKey = `code:${code}`;
         setIsVerifying(true);
-        let claimPromise = inFlightAuthClaims.get(claimKey);
-        if (!claimPromise) {
-          claimPromise = (async () => {
-            try {
-              await anilistApi.exchangeAuthCode(code);
-              return true;
-            } catch (error) {
-              inFlightClaimErrors.set(
-                claimKey,
-                error instanceof Error ? error.message : String(error),
-              );
-              return false;
-            }
-          })();
-          inFlightAuthClaims.set(claimKey, claimPromise);
-          void claimPromise.finally(() => {
-            queueMicrotask(() => {
-              if (inFlightAuthClaims.get(claimKey) === claimPromise) {
-                inFlightAuthClaims.delete(claimKey);
-              }
-              inFlightClaimErrors.delete(claimKey);
-            });
-          });
-        }
-
-        const ok = await claimPromise;
+        const { ok, error } = await runSingleFlightClaim(
+          `code:${code}`,
+          () => anilistApi.exchangeAuthCode(code).then(() => undefined),
+          'Exchange failed',
+        );
         if (cancelled) return;
 
         params.delete('code');
@@ -222,9 +224,7 @@ export const useAuthBootstrap = ({
           await loadUser();
           setIsVerifying(false);
         } else {
-          logDesktop('auth.code.failed', {
-            message: inFlightClaimErrors.get(claimKey) || 'Exchange failed',
-          });
+          logDesktop('auth.code.failed', { message: error || 'Exchange failed' });
           notify('AniList sign-in code expired or was invalid. Please try again.', 'error');
           setIsVerifying(false);
         }
@@ -248,18 +248,21 @@ export const useAuthBootstrap = ({
       }
 
       if (!token && !authError && desktopApi.isAvailable) {
-        desktopApi
-          .consumeAuthToken()
-          .then((pendingToken) => {
-            if (!pendingToken || cancelled) return;
-            setIsVerifying(true);
-            anilistApi.setToken(pendingToken);
-            logDesktop('auth.token.set', { source: 'ipc', tokenLength: pendingToken.length });
-            void loadUser();
-          })
-          .catch(() => {
-            // Ignore missing pending IPC token.
-          });
+        if (boot) {
+          const pendingAuth = boot.authToken?.trim() || null;
+          if (pendingAuth) {
+            boot.authToken = null;
+            await applyIncomingDesktopAuth(pendingAuth, 'boot');
+            if (cancelled) return;
+          }
+        } else {
+          const pendingToken = await desktopApi.consumeAuthToken().catch(() => null);
+          if (cancelled) return;
+          if (pendingToken) {
+            await applyIncomingDesktopAuth(pendingToken, 'ipc');
+            if (cancelled) return;
+          }
+        }
       }
 
       if (authError) {
@@ -289,6 +292,7 @@ export const useAuthBootstrap = ({
       initializeFromParams(params, { ignoreStored: ignoreStoredNav });
 
       await loadUser();
+      if (cancelled) return;
       void refreshRedirectGuard(
         forceRedirect === 'confirm'
           ? { forceModal: true, reason: 'confirm', suppressModal: !canManageRedirect }
@@ -299,6 +303,7 @@ export const useAuthBootstrap = ({
     void bootstrap();
     return () => {
       cancelled = true;
+      unsubAuthCallback?.();
     };
   }, []);
 };

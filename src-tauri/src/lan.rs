@@ -32,23 +32,83 @@ pub struct LanHealth {
     pub ui: bool,
 }
 
+const VIRTUAL_IFACE_PATTERNS: &[&str] = &[
+    "vethernet",
+    "wsl",
+    "hyper-v",
+    "docker",
+    "virtualbox",
+    "vbox",
+    "vmware",
+    "loopback",
+    "tailscale",
+    "zerotier",
+    "wg",
+    "nordlynx",
+    "hamachi",
+    "radmin",
+    "bluetooth",
+];
+
+const PHYSICAL_IFACE_PATTERNS: &[&str] = &["wi-fi", "wifi", "ethernet", "en", "wl"];
+
 fn is_link_local_ipv6(ip: &IpAddr) -> bool {
     matches!(ip, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80)
 }
 
-fn address_priority(ip: &IpAddr) -> u8 {
+fn is_usable_lan_ip(ip: &IpAddr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() {
+        return false;
+    }
     match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, _, _] = v4.octets();
-            if a == 10 || (a == 192 && b == 168) || (a == 172 && (16..=31).contains(&b)) {
-                0
-            } else if a == 100 && (64..=127).contains(&b) {
-                1
-            } else {
-                2
-            }
-        }
-        IpAddr::V6(_) => 3,
+        IpAddr::V4(v4) => !v4.is_link_local(),
+        IpAddr::V6(_) => !is_link_local_ipv6(ip),
+    }
+}
+
+fn is_virtual_interface(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    VIRTUAL_IFACE_PATTERNS
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+}
+
+fn is_physical_interface(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    PHYSICAL_IFACE_PATTERNS
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+}
+
+fn ipv4_subnet_tier(v4: &std::net::Ipv4Addr) -> u8 {
+    let [a, b, _, _] = v4.octets();
+    if a == 192 && b == 168 {
+        0
+    } else if a == 10 {
+        1
+    } else if a == 172 && (16..=31).contains(&b) {
+        2
+    } else if a == 100 && (64..=127).contains(&b) {
+        3
+    } else {
+        4
+    }
+}
+
+fn address_priority(name: &str, ip: &IpAddr, default_ip: Option<IpAddr>) -> u8 {
+    if ip.is_ipv4() && default_ip == Some(*ip) {
+        return 0;
+    }
+    let adapter_tier = if is_virtual_interface(name) {
+        2
+    } else if is_physical_interface(name) {
+        0
+    } else {
+        1
+    };
+    match ip {
+        IpAddr::V4(v4) => 1 + adapter_tier * 5 + ipv4_subnet_tier(v4),
+        IpAddr::V6(_) => 20 + adapter_tier,
     }
 }
 
@@ -58,15 +118,15 @@ fn is_loopback_host(host: &str) -> bool {
     matches!(stripped, "127.0.0.1" | "localhost" | "::1")
 }
 
-pub fn discover_lan_addresses() -> Vec<LanAddress> {
-    let Ok(ifaces) = local_ip_address::list_afinet_netifas() else {
-        return Vec::new();
-    };
+pub(crate) fn rank_lan_addresses(
+    ifaces: Vec<(String, IpAddr)>,
+    default_ip: Option<IpAddr>,
+) -> Vec<LanAddress> {
     let mut entries: Vec<(u8, String, LanAddress)> = ifaces
         .into_iter()
-        .filter(|(_, ip)| !ip.is_loopback() && !ip.is_unspecified() && !is_link_local_ipv6(ip))
+        .filter(|(_, ip)| is_usable_lan_ip(ip))
         .map(|(name, ip)| {
-            let priority = address_priority(&ip);
+            let priority = address_priority(&name, &ip, default_ip);
             let address = ip.to_string();
             let lan_addr = LanAddress {
                 address: address.clone(),
@@ -80,8 +140,20 @@ pub fn discover_lan_addresses() -> Vec<LanAddress> {
             (priority, address, lan_addr)
         })
         .collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.name.cmp(&b.2.name))
+    });
     entries.into_iter().map(|(_, _, addr)| addr).collect()
+}
+
+pub fn discover_lan_addresses() -> Vec<LanAddress> {
+    let Ok(ifaces) = local_ip_address::list_afinet_netifas() else {
+        return Vec::new();
+    };
+    let default_ip = local_ip_address::local_ip().ok();
+    rank_lan_addresses(ifaces, default_ip)
 }
 
 pub fn normalize_lan_target(raw: &str) -> Result<Option<String>, String> {
@@ -363,6 +435,7 @@ mod tests {
         let addrs = discover_lan_addresses();
         for addr in &addrs {
             assert!(!addr.address.to_ascii_lowercase().starts_with("fe80:"));
+            assert!(!addr.address.starts_with("169.254."));
         }
         let mut seen_ipv6 = false;
         for addr in &addrs {
@@ -371,6 +444,93 @@ mod tests {
             } else {
                 assert!(!seen_ipv6, "IPv4 addresses must precede IPv6 addresses");
             }
+        }
+    }
+
+    #[test]
+    fn filters_apipa_and_prioritizes_default_route_and_physical_adapters() {
+        let ifaces = vec![
+            ("vEthernet (WSL)".to_string(), "172.25.16.1".parse().unwrap()),
+            (
+                "Ethernet 2".to_string(),
+                "169.254.12.34".parse().unwrap(),
+            ),
+            (
+                "VirtualBox Host-Only Network".to_string(),
+                "192.168.56.1".parse().unwrap(),
+            ),
+            ("Tailscale".to_string(), "100.80.10.5".parse().unwrap()),
+            ("Wi-Fi".to_string(), "10.0.0.15".parse().unwrap()),
+            ("Ethernet".to_string(), "192.168.1.42".parse().unwrap()),
+            ("en0".to_string(), "2001:db8::10".parse().unwrap()),
+            ("fe80-link".to_string(), "fe80::1".parse().unwrap()),
+        ];
+
+        // With default outbound IP = 10.0.0.15 (Wi-Fi), it ranks first (priority 0).
+        let with_default = rank_lan_addresses(ifaces.clone(), Some("10.0.0.15".parse().unwrap()));
+        let addresses_with_default: Vec<&str> =
+            with_default.iter().map(|a| a.address.as_str()).collect();
+        assert!(!addresses_with_default.contains(&"169.254.12.34"));
+        assert!(!addresses_with_default.contains(&"fe80::1"));
+        assert_eq!(addresses_with_default[0], "10.0.0.15");
+        assert_eq!(addresses_with_default[1], "192.168.1.42");
+        assert_eq!(addresses_with_default[2], "192.168.56.1");
+        assert_eq!(addresses_with_default[3], "172.25.16.1");
+        assert_eq!(addresses_with_default[4], "100.80.10.5");
+        assert_eq!(addresses_with_default[5], "2001:db8::10");
+
+        // Without default route, 192.168.x.x on physical adapter ranks above 172.16-31.x.x and virtual adapters.
+        let no_default = rank_lan_addresses(
+            vec![
+                ("vEthernet (Default Switch)".to_string(), "172.20.0.1".parse().unwrap()),
+                ("VirtualBox Host-Only".to_string(), "192.168.56.1".parse().unwrap()),
+                ("Ethernet".to_string(), "172.16.5.20".parse().unwrap()),
+                ("Wi-Fi".to_string(), "192.168.1.50".parse().unwrap()),
+            ],
+            None,
+        );
+        let addresses_no_default: Vec<&str> =
+            no_default.iter().map(|a| a.address.as_str()).collect();
+        assert_eq!(
+            addresses_no_default,
+            vec!["192.168.1.50", "172.16.5.20", "192.168.56.1", "172.20.0.1"]
+        );
+    }
+
+    #[test]
+    fn demotes_all_virtual_interface_patterns_below_physical() {
+        for pattern in [
+            "vEthernet (Hyper-V)",
+            "WSL",
+            "Hyper-V Virtual Ethernet Adapter",
+            "docker0",
+            "VirtualBox Host-Only",
+            "vboxnet0",
+            "VMware Network Adapter VMnet8",
+            "Loopback Pseudo-Interface 1",
+            "Tailscale",
+            "ZeroTier One",
+            "wg0",
+            "NordLynx",
+            "Hamachi",
+            "Radmin VPN",
+            "Bluetooth Network Connection",
+        ] {
+            assert!(
+                is_virtual_interface(pattern),
+                "expected {pattern:?} to be classified as virtual"
+            );
+            let ranked = rank_lan_addresses(
+                vec![
+                    (pattern.to_string(), "192.168.99.1".parse().unwrap()),
+                    ("wl0".to_string(), "172.16.0.10".parse().unwrap()),
+                ],
+                None,
+            );
+            assert_eq!(
+                ranked[0].name, "wl0",
+                "physical adapter should beat virtual {pattern:?}"
+            );
         }
     }
 }

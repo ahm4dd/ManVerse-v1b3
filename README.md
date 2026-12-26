@@ -99,6 +99,14 @@ JWT_SECRET="$(openssl rand -hex 32)" docker compose up -d
 
 See [docs/installation.md](docs/installation.md) for full platform details, manual `.deb`/`.rpm` installs, and WSL tips.
 
+## Provider requirements
+
+ManVerse runs cleanly without bundling a 300 MB Chromium binary inside the installer by reusing the browser already installed on your OS when needed:
+
+- **AsuraScans:** pure HTTP + HTML parsing — works out of the box with no browser required.
+- **MangaFire:** requires a local Chromium-based browser in background headless mode (**Microsoft Edge** on Windows 10/11, **Google Chrome**, **Chromium**, or **Brave**).
+- **Toonily & MangaGG:** protected by Cloudflare Managed Challenges. Desktop builds default to `MANVERSE_SOLVER=auto`, which checks for optional local FlareSolverr (`http://127.0.0.1:8191`) first and otherwise falls back automatically to your local Edge/Chrome/Brave browser. For headless Linux/Docker servers without a desktop browser, configure FlareSolverr or Chromium (`PUPPETEER_EXECUTABLE_PATH`).
+
 ## Updates
 
 - **Windows / macOS / writable AppImage:** checks automatically and updates in-app via signed `latest.json`.

@@ -1766,6 +1766,31 @@ describe('ManVerse API Phase 3 suite', () => {
           webFallbackError.headers.get('location'),
           'https://web.example.com/?error=MISSING_CODE',
         );
+
+        // Windows Tauri origins (http/https://tauri.localhost) must never be chosen as OAuth redirect targets.
+        process.env.CORS_ORIGIN = 'tauri://localhost,https://tauri.localhost,http://localhost:3000';
+        const skipHttpsTauriLocalhost = await app.request(
+          'http://localhost:3001/api/auth/anilist/callback',
+        );
+        assert.equal(skipHttpsTauriLocalhost.status, 302);
+        assert.equal(
+          skipHttpsTauriLocalhost.headers.get('location'),
+          'http://localhost:3000/?error=MISSING_CODE',
+        );
+
+        for (const tauriOrigin of ['https://tauri.localhost', 'http://tauri.localhost']) {
+          process.env.CORS_ORIGIN = tauriOrigin;
+          const fallbackRes = await app.request(
+            'http://127.0.0.1:3001/api/auth/anilist/callback',
+          );
+          assert.equal(fallbackRes.status, 302);
+          const location = fallbackRes.headers.get('location') ?? '';
+          assert.ok(
+            !location.includes('tauri.localhost'),
+            `Unexpected tauri.localhost fallback for ${tauriOrigin}: ${location}`,
+          );
+          assert.equal(location, 'http://127.0.0.1:3000/?error=MISSING_CODE');
+        }
       } finally {
         if (prevServeUi === undefined) delete process.env.MANVERSE_SERVE_UI;
         else process.env.MANVERSE_SERVE_UI = prevServeUi;

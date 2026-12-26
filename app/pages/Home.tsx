@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useContinueReading } from '../hooks/useContinueReading';
+import { useApiReady } from '../lib/api-ready';
 import { resumeReading, openSeries } from '../lib/resume';
 import { Series } from '../types';
 import { api } from '../lib/api';
@@ -123,8 +124,10 @@ const Home: React.FC<HomeProps> = ({
     canRestoreSearch ? (saved.searchResults ?? []) : [],
   ); // Search Results
   
+  const apiReady = useApiReady();
   const { tracked: continueReading, onDevice: recentReads } = useContinueReading(user);
-  const [loading, setLoading] = useState(() => !(canRestoreSearch || canRestoreDefault));
+  const [loading, setLoading] = useState(() => !apiReady || !(canRestoreSearch || canRestoreDefault));
+  const [loadError, setLoadError] = useState<string | null>(null);
   
   // View/Filter States for default view
   const [activeTab, setActiveTab] = useState<HomeTab>(() => saved.activeTab ?? 'Newest');
@@ -205,10 +208,16 @@ const Home: React.FC<HomeProps> = ({
     [providerStatusList],
   );
   useEffect(() => {
+    if (!apiReady) {
+      if (!isDiscoveryMode && trending.length === 0) {
+        setLoading(true);
+      }
+      return;
+    }
     if (!isDiscoveryMode && trending.length === 0) {
       void loadDefaultData();
     }
-  }, []);
+  }, [apiReady, isDiscoveryMode]);
 
   const hasPendingPersistRef = useRef(false);
   const isFirstPersistEffectRef = useRef(true);
@@ -352,13 +361,14 @@ const Home: React.FC<HomeProps> = ({
 
   // Trigger global search when global props change (Debounced)
   useEffect(() => {
+     if (!apiReady) return;
      if (!isDiscoveryMode) {
         setSearchResults([]); 
         setSearchPage(1);
         setSearchHasMore(true);
         setSearchLoadingMore(false);
         // If we exited discovery mode (cleared search/filters), ensure default data is there if missing
-        if (trending.length === 0 && !loading) loadDefaultData();
+        if (trending.length === 0 && !loading && !loadError) void loadDefaultData();
         return;
      }
 
@@ -380,11 +390,12 @@ const Home: React.FC<HomeProps> = ({
           searchAbortControllerRef.current = null;
         }
      };
-  }, [searchContextKey, isDiscoveryMode]);
+  }, [apiReady, searchContextKey, isDiscoveryMode]);
 
   const loadDefaultData = async () => {
-    if (defaultLoadInFlightRef.current) return;
+    if (!apiReady || defaultLoadInFlightRef.current) return;
     defaultLoadInFlightRef.current = true;
+    setLoadError(null);
     setLoading(true);
     try {
       const needTopRated = activeTab === 'Top Rated';
@@ -410,6 +421,11 @@ const Home: React.FC<HomeProps> = ({
       });
     } catch (e) {
       console.warn("Failed to load default data", e);
+      setLoadError(
+        e instanceof Error && e.message
+          ? e.message
+          : 'Unable to reach the ManVerse API.',
+      );
     } finally {
       defaultLoadInFlightRef.current = false;
       setLoading(false);
@@ -706,7 +722,7 @@ const Home: React.FC<HomeProps> = ({
 
   const prevActiveTabRef = useRef<HomeTab>(activeTab);
   useEffect(() => {
-    if (isDiscoveryMode) return;
+    if (!apiReady || isDiscoveryMode) return;
     const page = tabPages[activeTabKey] || 1;
     const hasCache = Boolean(tabPageCacheRef.current[activeTabKey]?.[page]?.length);
     const tabChanged = prevActiveTabRef.current !== activeTab;
@@ -715,7 +731,7 @@ const Home: React.FC<HomeProps> = ({
     if (!tabChanged && defaultLoadInFlightRef.current) return;
     if (!tabChanged && activeTab !== 'Top Rated') return;
     void loadTabPage(activeTab, page);
-  }, [activeTab]);
+  }, [activeTab, apiReady]);
 
   useEffect(() => {
     setPageInput(String(currentPage));
@@ -915,7 +931,7 @@ const Home: React.FC<HomeProps> = ({
                )}
 
                {/* Grid */}
-               {loading ? (
+               {loading || (!apiReady && !isDiscoveryMode && baseList.length === 0) ? (
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-6">
                     {[...Array(8)].map((_, i) => (
                       <div key={i} className="flex flex-col gap-3">
@@ -941,7 +957,21 @@ const Home: React.FC<HomeProps> = ({
                        ) : (
                           <div className="col-span-full py-20 text-center text-gray-500 flex flex-col items-center">
                              <SearchIcon className="mb-4 h-8 w-8 opacity-40" />
-                             {globalSearchSource === 'AllProviders' && providerStatusValues.length > 0 ? (
+                             {!isDiscoveryMode && loadError ? (
+                               <>
+                                 <p className="text-lg font-medium text-gray-200">
+                                   Couldn&apos;t load series
+                                 </p>
+                                 <p className="mt-1 text-sm text-gray-400 max-w-md">{loadError}</p>
+                                 <button
+                                   type="button"
+                                   onClick={() => void loadDefaultData()}
+                                   className="btn btn-primary mt-4"
+                                 >
+                                   Retry
+                                 </button>
+                               </>
+                             ) : globalSearchSource === 'AllProviders' && providerStatusValues.length > 0 ? (
                                <p className="text-lg font-medium">
                                  {searchPendingProviders > 0
                                    ? 'Searching providers... results will appear as they finish.'

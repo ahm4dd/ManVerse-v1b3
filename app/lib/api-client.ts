@@ -1,3 +1,5 @@
+import { desktopApi } from './desktop';
+
 const DEFAULT_API_URL = 'http://127.0.0.1:3001';
 const DEFAULT_TIMEOUT_MS = 30_000;
 const TOKEN_KEY = 'manverse_token';
@@ -303,7 +305,22 @@ async function sendRequest<T>(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const internalToken = getRuntimeInternalToken();
+  if (callerSignal?.aborted) {
+    throw callerSignal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+  }
+
+  let internalToken = getRuntimeInternalToken();
+  if (!internalToken && desktopApi.isAvailable) {
+    try {
+      const fetchedToken = await desktopApi.getInternalToken();
+      if (fetchedToken) {
+        setRuntimeInternalToken(fetchedToken);
+        internalToken = getRuntimeInternalToken();
+      }
+    } catch {
+      // Ignore lazy internal token lookup errors; request proceeds without the header.
+    }
+  }
   if (internalToken && !headers.has('X-ManVerse-Token')) {
     headers.set('X-ManVerse-Token', internalToken);
   }

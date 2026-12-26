@@ -430,6 +430,16 @@ function normalizeProviderSearchKey(provider: ProviderType, query: string, page 
   return `${provider}:${query.trim().toLowerCase()}:page:${page}`;
 }
 
+const SLOW_SEARCH_PROVIDERS = new Set<ProviderType>([
+  Providers.MangaFire,
+  Providers.Toonily,
+  Providers.MangaGG,
+]);
+
+function providerSearchTimeoutMs(provider: ProviderType): number | undefined {
+  return SLOW_SEARCH_PROVIDERS.has(provider) ? 60_000 : undefined;
+}
+
 function providerFromCacheKey(key: string): ProviderType | null {
   const candidate = key.split(':')[0] as ProviderType;
   return Object.values(Providers).includes(candidate) ? candidate : null;
@@ -582,9 +592,10 @@ export const api = {
       }
     }
 
+    const timeoutMs = providerSearchTimeoutMs(provider);
     const request = apiRequest<ProviderSearchResult>(
       `/api/manga/search?source=${encodeURIComponent(providerApiSource(provider))}&query=${encodeURIComponent(trimmed)}&page=${page}`,
-      { signal: options?.signal },
+      { signal: options?.signal, ...(timeoutMs ? { timeoutMs } : {}) },
     )
       .then((res) => {
         const results = res.results.map((item) => formatSeriesResult(item, provider));
@@ -621,9 +632,10 @@ export const api = {
         return inFlight;
       }
     }
+    const timeoutMs = providerSearchTimeoutMs(provider);
     const request = apiRequest<ProviderSearchResult>(
       `/api/manga/search?source=${encodeURIComponent(providerApiSource(provider))}&query=${encodeURIComponent(trimmed)}&page=${page}&refresh=true`,
-      { signal: options?.signal },
+      { signal: options?.signal, ...(timeoutMs ? { timeoutMs } : {}) },
     )
       .then((res) => {
         const results = res.results.map((item) => formatSeriesResult(item, provider));
@@ -666,9 +678,10 @@ export const api = {
       }
     }
 
+    const timeoutMs = providerSearchTimeoutMs(provider);
     const request = apiRequest<ProviderSearchResult>(
       `/api/manga/search?source=${encodeURIComponent(providerApiSource(provider))}&query=${encodeURIComponent(trimmed)}&page=${page}`,
-      { signal: options?.signal },
+      { signal: options?.signal, ...(timeoutMs ? { timeoutMs } : {}) },
     )
       .then((res) => {
         const results = res.results.map((item) => formatSeriesResult(item, provider));

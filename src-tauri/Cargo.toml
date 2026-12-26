@@ -1,6 +1,6 @@
 [package]
 name = "manverse"
-version = "2.1.1"
+version = "2.1.2"
 description = "ManVerse Desktop — Universal Manga & Manhwa Reader"
 authors = ["ManVerse Contributors"]
 license = "Apache-2.0"
@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-shell = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-notification = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-updater = "2"

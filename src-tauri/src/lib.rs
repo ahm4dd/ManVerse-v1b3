@@ -13,10 +13,11 @@ use crate::settings::{load_settings, AppPaths, DesktopSettings};
 use crate::sidecar::SidecarSupervisor;
 use crate::tray::{setup_tray, tray_host_available};
 use crate::updater::UpdaterState;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 
 pub struct AppState {
@@ -36,6 +37,8 @@ pub struct AppState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    wait_for_parent_pid_arg();
+
     let paths = AppPaths::resolve();
     let _ = paths.ensure_all();
     let logger = DesktopLogger::new(paths.log_dir.clone());
@@ -133,10 +136,13 @@ pub fn run() {
                         .query_pairs()
                         .find(|(k, _)| k == "token" || k == "code")
                     {
+                        let token = val.into_owned();
                         *token_slot.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(val.into_owned());
+                            Some(token.clone());
+                        let _ = deep_handle.emit("manverse:auth-callback", token);
                         if let Some(window) = deep_handle.get_webview_window("main") {
                             let _ = window.show();
+                            let _ = window.unminimize();
                             let _ = window.set_focus();
                         }
                     }
@@ -320,20 +326,175 @@ fn apply_windows_chrome(window: &tauri::WebviewWindow) {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn strip_verbatim_prefix_str(raw: &str) -> Option<PathBuf> {
+    if raw
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+    {
+        return Some(PathBuf::from(format!(r"\\{}", &raw[8..])));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return Some(PathBuf::from(rest));
+    }
+    None
+}
+
+pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        strip_verbatim_prefix_str(&path.to_string_lossy()).unwrap_or_else(|| path.to_path_buf())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+fn parse_wait_pid_from_args<I, S>(args: I) -> Option<u32>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let s = arg.as_ref();
+        if s == "--wait-pid" {
+            if let Some(val) = iter.next() {
+                if let Ok(pid) = val.as_ref().trim().parse::<u32>() {
+                    if pid > 0 {
+                        return Some(pid);
+                    }
+                }
+            }
+        } else if let Some(val) = s.strip_prefix("--wait-pid=") {
+            if let Ok(pid) = val.trim().parse::<u32>() {
+                if pid > 0 {
+                    return Some(pid);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn filter_wait_pid_args<I>(args: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut out = Vec::new();
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let s = arg.to_string_lossy();
+        if s == "--wait-pid" {
+            let _ = iter.next();
+            continue;
+        }
+        if s.starts_with("--wait-pid=") {
+            continue;
+        }
+        out.push(arg);
+    }
+    out
+}
+
+fn wait_for_parent_pid(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if !handle.is_null() {
+                let _ = WaitForSingleObject(handle, 10_000);
+                CloseHandle(handle);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let pid_t = pid as libc::pid_t;
+        if pid_t <= 0 {
+            return;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let rc = unsafe { libc::kill(pid_t, 0) };
+            if rc != 0 {
+                let err = std::io::Error::last_os_error().raw_os_error();
+                if err != Some(libc::EPERM) {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+fn wait_for_parent_pid_arg() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(pid) = parse_wait_pid_from_args(args) {
+        wait_for_parent_pid(pid);
+    }
+}
+
+pub(crate) async fn restart_now(app: AppHandle, state: &AppState) -> Result<(), String> {
+    state.sidecar.stop().await;
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let release_app = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            tauri_plugin_single_instance::destroy(&release_app);
+            let _ = tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), rx).await;
+    }
+
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
+    let exe_path = strip_verbatim_prefix(&current_exe);
+    let mut forwarded_args = filter_wait_pid_args(std::env::args_os().skip(1));
+    forwarded_args.push(OsString::from("--wait-pid"));
+    forwarded_args.push(OsString::from(std::process::id().to_string()));
+
+    std::process::Command::new(&exe_path)
+        .args(&forwarded_args)
+        .spawn()
+        .map_err(|e| {
+            format!(
+                "Failed to spawn restarted application {}: {e}",
+                exe_path.display()
+            )
+        })?;
+
+    app.exit(0);
+    Ok(())
+}
+
 fn resolve_ui_dir(resource_dir: Option<PathBuf>) -> Option<PathBuf> {
     if let Ok(override_dir) = std::env::var("MANVERSE_UI_DIR") {
         let trimmed = override_dir.trim();
         if !trimmed.is_empty() {
             let path = PathBuf::from(trimmed);
             if path.join("index.html").is_file() {
-                return Some(path);
+                return Some(strip_verbatim_prefix(&path));
             }
         }
     }
 
     if let Some(dir) = resource_dir.map(|d| d.join("ui")) {
         if dir.join("index.html").is_file() {
-            return Some(dir);
+            return Some(strip_verbatim_prefix(&dir));
         }
     }
 
@@ -342,8 +503,71 @@ fn resolve_ui_dir(resource_dir: Option<PathBuf>) -> Option<PathBuf> {
         .join("app")
         .join("dist");
     if dev_dist.join("index.html").is_file() {
-        return Some(dev_dist);
+        return Some(strip_verbatim_prefix(&dev_dist));
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_verbatim_prefix_handles_unc_and_drive_paths() {
+        assert_eq!(
+            strip_verbatim_prefix_str(r"\\?\UNC\server\share\ManVerse\ui"),
+            Some(PathBuf::from(r"\\server\share\ManVerse\ui"))
+        );
+        assert_eq!(
+            strip_verbatim_prefix_str(r"\\?\unc\server\share\file.pdf"),
+            Some(PathBuf::from(r"\\server\share\file.pdf"))
+        );
+        assert_eq!(
+            strip_verbatim_prefix_str(r"\\?\C:\Users\ahm4d\Downloads\ManVerse"),
+            Some(PathBuf::from(r"C:\Users\ahm4d\Downloads\ManVerse"))
+        );
+        assert_eq!(strip_verbatim_prefix_str(r"C:\Users\ahm4d\Downloads"), None);
+        assert_eq!(strip_verbatim_prefix_str("/home/user/downloads"), None);
+
+        #[cfg(not(windows))]
+        {
+            let p = PathBuf::from("/tmp/manverse/ui");
+            assert_eq!(strip_verbatim_prefix(&p), p);
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                strip_verbatim_prefix(Path::new(r"\\?\C:\ManVerse\ui")),
+                PathBuf::from(r"C:\ManVerse\ui")
+            );
+            assert_eq!(
+                strip_verbatim_prefix(Path::new(r"\\?\UNC\nas\manga\ch1.pdf")),
+                PathBuf::from(r"\\nas\manga\ch1.pdf")
+            );
+        }
+    }
+
+    #[test]
+    fn parses_and_filters_wait_pid_arguments() {
+        assert_eq!(parse_wait_pid_from_args(["--foo", "--wait-pid", "4242"]), Some(4242));
+        assert_eq!(parse_wait_pid_from_args(["--wait-pid=9876"]), Some(9876));
+        assert_eq!(parse_wait_pid_from_args(["--wait-pid", "0"]), None);
+        assert_eq!(parse_wait_pid_from_args(["--wait-pid", "abc"]), None);
+
+        let filtered = filter_wait_pid_args(vec![
+            OsString::from("--minimized"),
+            OsString::from("--wait-pid"),
+            OsString::from("1234"),
+            OsString::from("--wait-pid=5678"),
+            OsString::from("manverse://auth?code=abc"),
+        ]);
+        assert_eq!(
+            filtered,
+            vec![
+                OsString::from("--minimized"),
+                OsString::from("manverse://auth?code=abc"),
+            ]
+        );
+    }
 }

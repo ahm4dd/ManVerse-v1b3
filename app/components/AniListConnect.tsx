@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, m, useReducedMotion } from 'framer-motion';
 import { anilistApi } from '../lib/anilist';
 import { apiRequest, getApiUrl, resolveDesktopApiUrl, setRuntimeApiUrl, setRuntimeInternalToken } from '../lib/api-client';
-import { buildRedirectUri } from '../lib/anilist-redirect';
+import { buildRedirectUri, confirmRedirectUri, getExpectedAniListRedirectUrl } from '../lib/anilist-redirect';
 import {
   isLoopbackHost,
   isOAuthLoopbackBlockedOnRemoteWeb,
@@ -31,6 +31,7 @@ interface AniListConnectProps {
   onSignedIn: () => void | Promise<void>;
   canManageCredentials?: boolean;
   onOpenPairing?: () => void;
+  onCredentialsSaved?: () => void | Promise<void>;
 }
 
 const RedirectUrl: React.FC<{ value: string }> = ({ value }) => {
@@ -73,6 +74,7 @@ const AniListConnect: React.FC<AniListConnectProps> = ({
   onSignedIn,
   canManageCredentials,
   onOpenPairing,
+  onCredentialsSaved,
 }) => {
   const reducedMotion = useReducedMotion();
   const sheetMotion = getSheetMotion(Boolean(reducedMotion));
@@ -100,12 +102,16 @@ const AniListConnect: React.FC<AniListConnectProps> = ({
     setStep('loading');
     setError(null);
     (async () => {
-      const [status, settings] = await Promise.all([
+      const [status, settings, lanInfo] = await Promise.all([
         anilistApi.getCredentialStatus(),
         desktopApi.isAvailable ? desktopApi.getSettings().catch(() => null) : null,
+        desktopApi.isAvailable ? desktopApi.getLanInfo().catch(() => null) : null,
       ]);
       if (cancelled) return;
-      setRedirectUri(status?.redirectUri || buildRedirectUri(getApiUrl()));
+      const expectedRedirectUri = getExpectedAniListRedirectUrl(lanInfo);
+      setRedirectUri(
+        lanInfo?.enabled ? expectedRedirectUri : (status?.redirectUri || expectedRedirectUri),
+      );
       setClientId(settings?.anilistClientId ?? '');
       setClientSecret(settings?.anilistClientSecret ?? '');
       if (!status?.configured) {
@@ -115,6 +121,12 @@ const AniListConnect: React.FC<AniListConnectProps> = ({
       if (isOAuthLoopbackBlockedOnRemoteWeb(status)) {
         setStep('remote-pair');
         return;
+      }
+      confirmRedirectUri(redirectUri);
+      try {
+        await onCredentialsSaved?.();
+      } catch {
+        // Ignore downstream refresh errors after credentials are persisted.
       }
       setStep('ready');
     })();
@@ -168,6 +180,12 @@ const AniListConnect: React.FC<AniListConnectProps> = ({
           body: JSON.stringify({ clientId: id, clientSecret: secret, redirectUri }),
         });
       }
+      confirmRedirectUri(redirectUri);
+      try {
+        await onCredentialsSaved?.();
+      } catch {
+        // Ignore downstream refresh errors after credentials are persisted.
+      }
       setStep('ready');
     } catch (saveError) {
       const status = (saveError as { status?: number } | null)?.status;
@@ -195,7 +213,13 @@ const AniListConnect: React.FC<AniListConnectProps> = ({
         if (result.status === 'expired') break;
         if (!result.code) {
           setError(ERRORS[result.error ?? ''] ?? 'AniList could not sign you in.');
-          setStep('ready');
+          confirmRedirectUri(redirectUri);
+      try {
+        await onCredentialsSaved?.();
+      } catch {
+        // Ignore downstream refresh errors after credentials are persisted.
+      }
+      setStep('ready');
           return;
         }
         await anilistApi.exchangeAuthCode(result.code);
@@ -211,7 +235,13 @@ const AniListConnect: React.FC<AniListConnectProps> = ({
       }
       if (!signal.aborted) {
         setError('The sign-in took too long. Start it again.');
-        setStep('ready');
+        confirmRedirectUri(redirectUri);
+      try {
+        await onCredentialsSaved?.();
+      } catch {
+        // Ignore downstream refresh errors after credentials are persisted.
+      }
+      setStep('ready');
       }
     },
     [onSignedIn],
@@ -235,6 +265,12 @@ const AniListConnect: React.FC<AniListConnectProps> = ({
       await waitForBrowser(started.ticket, controller.signal);
     } catch {
       setError('Sign-in could not start. Check that ManVerse is still running and try again.');
+      confirmRedirectUri(redirectUri);
+      try {
+        await onCredentialsSaved?.();
+      } catch {
+        // Ignore downstream refresh errors after credentials are persisted.
+      }
       setStep('ready');
     }
   };

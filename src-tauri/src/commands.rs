@@ -238,7 +238,7 @@ pub async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Resul
         .download_and_install(|_, _| {}, || {})
         .await
         .map_err(|e| e.to_string())?;
-    app.restart();
+    crate::restart_now(app, &state).await
 }
 
 #[tauri::command]
@@ -338,8 +338,7 @@ pub async fn export_support_bundle(
 
 #[tauri::command]
 pub async fn restart_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    state.sidecar.stop().await;
-    app.restart();
+    crate::restart_now(app, &state).await
 }
 
 #[tauri::command]
@@ -491,7 +490,7 @@ pub fn resolve_safe_download_file(
             if !canonical_target.starts_with(&canonical_root) {
                 return Err("Resolved path escapes the downloads folder".to_string());
             }
-            return Ok(canonical_target);
+            return Ok(crate::strip_verbatim_prefix(&canonical_target));
         }
 
         let mut ancestor = candidate.parent();
@@ -508,7 +507,7 @@ pub fn resolve_safe_download_file(
         }
     }
 
-    Ok(candidate)
+    Ok(crate::strip_verbatim_prefix(&candidate))
 }
 
 #[tauri::command]

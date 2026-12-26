@@ -200,7 +200,10 @@ jobs:
           projectPath: .
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', '0.0.0-manual') }}
           releaseName: ManVerse ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Manual Build' }}
-          releaseBody: See the assets below to download and install this version.
+          releaseBody: |
+            See the assets below to download and install this version.
+
+            **Browser note for scrapers:** AsuraScans works over plain HTTP; MangaFire, Toonily, and MangaGG automatically reuse your system Chromium browser in background headless mode (built-in **Microsoft Edge** on Windows 10/11, or **Google Chrome** / **Chromium** / **Brave**) — or an optional local FlareSolverr instance. As of v2.1.2, Windows Edge compatibility and automatic Cloudflare fallback work out of the box without installing Chrome separately.
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: ${{ steps.updater.outputs.enabled == 'true' }}

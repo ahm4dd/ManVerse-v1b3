@@ -2,7 +2,7 @@ import { isAllowedProviderUrl, type ProviderType } from '@manverse/core';
 import { ScraperError, type ScrapeContext } from '../types.ts';
 import { isChallengeText } from './challenge.ts';
 import { statusError } from './status.ts';
-import type { SiteCookie } from './types.ts';
+import type { SiteCookie, SolvedPage } from './types.ts';
 
 export interface ClearanceFetchOptions {
   method?: 'GET' | 'POST';
@@ -44,14 +44,23 @@ export async function fetchTextWithClearance(
     if (!isAllowedProviderUrl(url, provider)) {
       throw new ScraperError('INVALID_URL', 'URL is not on an allowed provider host', { provider, url });
     }
-    const page = await ctx.solver.fetchPage(provider, {
-      url,
-      method: opts.method,
-      body: opts.body,
-      headers: opts.headers,
-      cookies: opts.cookies,
-      signal: ctx.signal,
-    });
+    let page: SolvedPage;
+    try {
+      page = await ctx.solver.fetchPage(provider, {
+        url,
+        method: opts.method,
+        body: opts.body,
+        headers: opts.headers,
+        cookies: opts.cookies,
+        signal: ctx.signal,
+      });
+    } catch (solverError) {
+      if (solverError instanceof ScraperError && solverError.code === 'BROWSER_UNAVAILABLE') {
+        await ctx.browser.harvestClearance(provider, url, ctx.http, ctx.signal);
+        return overHttp();
+      }
+      throw solverError;
+    }
     if (!isAllowedProviderUrl(page.url, provider)) {
       throw new ScraperError('INVALID_URL', 'Page redirected to a host that is not allowed', {
         provider,

@@ -128,6 +128,14 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./ManVerse_<version>_amd64.AppImage
 
 WSL desktop builds require WSLg (GUI support). If you run WSL without GUI support, use the Docker or standalone Node.js 22+ server mode below instead.
 
+## Provider Requirements & System Browser
+
+ManVerse installers do not bundle a separate Chromium browser binary. Depending on the source provider:
+
+- **AsuraScans:** pure HTTP requests (`fetch` + `cheerio`), works without any browser installed.
+- **MangaFire:** renders dynamic pages lazily via `puppeteer-core` using your system **Microsoft Edge** (built into Windows 10/11), **Google Chrome**, **Chromium**, or **Brave**.
+- **Toonily & MangaGG:** sit behind Cloudflare Managed Challenges. Desktop builds default to `MANVERSE_SOLVER=auto` (tries optional FlareSolverr on `http://127.0.0.1:8191`, otherwise uses built-in local browser challenge solving via Edge/Chrome/Brave). Headless Docker/self-hosted servers should install Chromium (`PUPPETEER_EXECUTABLE_PATH`) or run FlareSolverr if they need Cloudflare-protected sources.
+
 ## Docker & Standalone Server
 
 You can run ManVerse headlessly on any Linux/macOS/Windows host without installing the desktop shell:

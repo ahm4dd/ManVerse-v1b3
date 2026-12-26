@@ -132,6 +132,8 @@ type DesktopBridge = {
   clearAniListSession?: () => Promise<{ ok: boolean }>;
   getWindowState?: () => Promise<DesktopWindowState>;
   onWindowState?: (callback: (state: DesktopWindowState) => void) => () => void;
+  onApiStatus?: (callback: (status: ApiStatusPayload) => void) => () => void;
+  onAuthCallback?: (callback: (tokenOrCode: string) => void) => () => void;
   getLanInfo?: () => Promise<LanAccessInfo>;
   setLanAccess?: (payload: { enabled: boolean; host?: string | null }) => Promise<LanAccessInfo>;
   checkLanHealth?: (payload: { host?: string | null }) => Promise<LanHealth>;
@@ -601,7 +603,17 @@ export const desktopApi = {
     if (isTauriRuntime()) {
       return tauriListen<ApiStatusPayload>('manverse:api-status', callback);
     }
-    return () => {};
+    const legacy = getLegacyBridge();
+    if (!legacy?.onApiStatus) return () => {};
+    return legacy.onApiStatus(callback);
+  },
+  onAuthCallback: (callback: (tokenOrCode: string) => void): (() => void) => {
+    if (isTauriRuntime()) {
+      return tauriListen<string>('manverse:auth-callback', callback);
+    }
+    const legacy = getLegacyBridge();
+    if (!legacy?.onAuthCallback) return () => {};
+    return legacy.onAuthCallback(callback);
   },
   getLanInfo: async (): Promise<LanAccessInfo> => {
     if (isTauriRuntime()) {

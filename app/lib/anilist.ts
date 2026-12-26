@@ -160,7 +160,7 @@ type CachedUserRecord = {
 };
 
 function isDesktopRuntime(): boolean {
-  return typeof window !== 'undefined' && Boolean((window as WindowWithManverse).manverse);
+  return desktopApi.isAvailable;
 }
 
 function normalizeApiUrl(value: string): string {

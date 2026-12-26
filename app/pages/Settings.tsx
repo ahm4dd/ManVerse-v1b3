@@ -9,7 +9,15 @@ import {
   type DesktopLogStatus,
   type DesktopCrashStatus,
 } from '../lib/desktop';
-import { apiRequest, getApiUrl, getCustomApiUrl, setCustomApiUrl } from '../lib/api-client';
+import {
+  apiRequest,
+  getApiUrl,
+  getCustomApiUrl,
+  resolveDesktopApiUrl,
+  setCustomApiUrl,
+  setRuntimeApiUrl,
+  setRuntimeInternalToken,
+} from '../lib/api-client';
 import { api } from '../lib/api';
 import { anilistApi } from '../lib/anilist';
 import { buildRedirectUri, confirmRedirectUri } from '../lib/anilist-redirect';
@@ -754,6 +762,16 @@ const Settings: React.FC<SettingsProps> = ({
     [],
   );
 
+  const syncDesktopApiClient = useCallback(async () => {
+    if (!desktopApi.isAvailable) return;
+    const [nextApiUrl, nextInternalToken] = await Promise.all([
+      desktopApi.getApiUrl().catch(() => null),
+      desktopApi.getInternalToken().catch(() => null),
+    ]);
+    if (nextApiUrl) setRuntimeApiUrl(resolveDesktopApiUrl(nextApiUrl));
+    if (nextInternalToken) setRuntimeInternalToken(nextInternalToken);
+  }, []);
+
   const handleSaveCredentials = async () => {
     if (!credentials.clientId.trim() || !credentials.clientSecret.trim()) {
       setSaveState('error');
@@ -768,6 +786,7 @@ const Settings: React.FC<SettingsProps> = ({
           anilistClientSecret: credentials.clientSecret.trim(),
           anilistRedirectUri: redirectToSave,
         });
+        await syncDesktopApiClient();
         confirmRedirectUri(redirectToSave);
         setDesktopSettings(next);
       } else {
@@ -842,6 +861,7 @@ const Settings: React.FC<SettingsProps> = ({
         payload.host = trimmed || null;
       }
       const info = await desktopApi.setLanAccess(payload);
+      await syncDesktopApiClient();
       setLanInfo(info);
       setLanHostInput(info.host || '');
       onLanChange?.(info);
@@ -862,6 +882,7 @@ const Settings: React.FC<SettingsProps> = ({
         enabled: lanEnabled,
         host: trimmed || null,
       });
+      await syncDesktopApiClient();
       setLanInfo(info);
       setLanHostInput(info.host ?? trimmed);
       onLanChange?.(info);

@@ -115,12 +115,14 @@ export function discoverBrowserExecutable(options: DiscoverBrowserOptions = {}):
   const pathImpl = platform === 'win32' ? path.win32 : path.posix;
 
   // 1. Explicit validated env override.
-  const envOverride = env.PUPPETEER_EXECUTABLE_PATH?.trim();
-  if (envOverride && existsSync(envOverride)) {
-    return envOverride;
+  for (const rawPath of [env.PUPPETEER_EXECUTABLE_PATH, env.CHROME_PATH]) {
+    const candidate = rawPath?.trim();
+    if (candidate && existsSync(candidate)) {
+      return candidate;
+    }
   }
 
-  // 2. System-installed browsers (preferring preinstalled Edge/Chrome/Brave).
+  // 2. System-installed browsers (on Windows, prefer Chrome before Edge/Brave).
   const systemCandidates: string[] = [];
   if (platform === 'win32') {
     const programFiles = env.ProgramFiles || env.PROGRAMFILES || 'C:\\Program Files';
@@ -129,11 +131,12 @@ export function discoverBrowserExecutable(options: DiscoverBrowserOptions = {}):
     const localAppData = env.LOCALAPPDATA || pathImpl.join(homeDir, 'AppData', 'Local');
 
     systemCandidates.push(
-      pathImpl.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      pathImpl.join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
       pathImpl.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
       pathImpl.join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
       pathImpl.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      pathImpl.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      pathImpl.join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      pathImpl.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
       pathImpl.join(programFiles, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
       pathImpl.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
     );

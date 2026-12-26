@@ -16,6 +16,12 @@ type NormalizedError = {
 
 const RATE_LIMIT_PATTERNS = [/rate limit/i, /too many/i, /429/];
 const BLOCK_PATTERNS = [/access block/i, /blocked/i, /forbidden/i, /captcha/i, /cloudflare/i];
+const BROWSER_UNAVAILABLE_PATTERNS = [
+  /browser_unavailable/i,
+  /no system chromium/i,
+  /failed to launch browser/i,
+  /flaresolverr is not reachable/i,
+];
 const TIMEOUT_PATTERNS = [/timeout/i, /timed out/i, /networkerror/i];
 const BUSY_PATTERNS = [/busy/i, /queue/i, /capacity/i, /concurrent/i];
 
@@ -40,6 +46,18 @@ export const getProviderErrorInfo = (error: unknown): ProviderErrorInfo => {
   const code = normalized.code;
   const message = normalized.message ?? 'Provider request failed';
   const combined = `${code ?? ''} ${message}`.toLowerCase();
+
+  if (
+    code === 'BROWSER_UNAVAILABLE' ||
+    matchesPattern(combined, BROWSER_UNAVAILABLE_PATTERNS)
+  ) {
+    return {
+      label: 'Browser missing',
+      message:
+        'Requires Microsoft Edge, Google Chrome, or Brave installed locally (or PUPPETEER_EXECUTABLE_PATH / FlareSolverr).',
+      tone: 'error',
+    };
+  }
 
   if (status === 429 || code === 'HTTP_429' || matchesPattern(combined, RATE_LIMIT_PATTERNS)) {
     return {

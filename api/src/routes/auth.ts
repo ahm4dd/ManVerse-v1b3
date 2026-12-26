@@ -195,6 +195,23 @@ function isHttpOrigin(origin: string): boolean {
   }
 }
 
+function isTauriLocalhostOrigin(origin: string): boolean {
+  try {
+    return new URL(origin).hostname === 'tauri.localhost';
+  } catch {
+    return false;
+  }
+}
+
+function isTauriOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    return parsed.protocol === 'tauri:' || parsed.hostname === 'tauri.localhost';
+  } catch {
+    return origin.startsWith('tauri://');
+  }
+}
+
 function getFrontendBaseUrl(c?: {
   req: { url: string; header: (name: string) => string | undefined };
 }): string {
@@ -207,7 +224,9 @@ function getFrontendBaseUrl(c?: {
         }
       })()
     : null;
-  const isHttpWebRequest = Boolean(requestOrigin && isHttpOrigin(requestOrigin));
+  const isHttpWebRequest = Boolean(
+    requestOrigin && isHttpOrigin(requestOrigin) && !isTauriOrigin(requestOrigin),
+  );
 
   if (process.env.MANVERSE_SERVE_UI === 'true' && isHttpWebRequest && requestOrigin) {
     return requestOrigin;
@@ -219,22 +238,25 @@ function getFrontendBaseUrl(c?: {
   ];
 
   // For HTTP(S) web requests, prefer configured non-tauri origins first so desktop origins
-  // like tauri://localhost in CORS_ORIGIN don't hijack web OAuth callbacks.
-  const firstNonTauri = configuredOrigins.find(
-    (origin) => !origin.startsWith('tauri://'),
-  );
+  // like tauri://localhost or https://tauri.localhost in CORS_ORIGIN don't hijack web OAuth callbacks.
+  const firstNonTauri = configuredOrigins.find((origin) => !isTauriOrigin(origin));
   if (firstNonTauri) {
     return firstNonTauri;
   }
 
   if (process.env.MANVERSE_SERVE_UI !== 'true') {
-    const firstConfigured = configuredOrigins[0];
-    if (firstConfigured) return firstConfigured;
+    const firstNonTauriLocalhost = configuredOrigins.find(
+      (origin) => !isTauriLocalhostOrigin(origin),
+    );
+    if (firstNonTauriLocalhost) return firstNonTauriLocalhost;
   }
 
   if (!c) return 'http://localhost:3000';
   try {
     const url = new URL(requestOrigin ?? getRequestOrigin(c));
+    if (url.protocol === 'tauri:' || url.hostname === 'tauri.localhost') {
+      return 'http://localhost:3000';
+    }
     const apiPort = String(process.env.PORT || 3001);
     if (url.port === apiPort) {
       url.port = '3000';

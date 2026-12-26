@@ -63,11 +63,16 @@ const normalizePerfPath = (rawPath: string) =>
     .map((segment) => (isLikelyDynamicSegment(segment) ? ':id' : segment))
     .join('/');
 
+function stripWin32VerbatimPrefix(raw: string): string {
+  return raw.replace(/^\\\\\?\\(?!UNC\\)/i, '');
+}
+
 function resolveUiDir(options?: CreateAppOptions): string | null {
   if (options?.serveUiDir && options.serveUiDir.trim().length > 0) {
-    return path.resolve(options.serveUiDir.trim());
+    return path.resolve(stripWin32VerbatimPrefix(options.serveUiDir.trim()));
   }
-  const raw = process.env.MANVERSE_UI_DIR?.trim();
+  const rawEnv = process.env.MANVERSE_UI_DIR?.trim();
+  const raw = rawEnv ? stripWin32VerbatimPrefix(rawEnv) : '';
   if (process.env.MANVERSE_SERVE_UI === 'true' && raw) {
     const moduleDir = import.meta.dirname ?? process.cwd();
     const candidates = [path.resolve(raw)];
@@ -276,7 +281,7 @@ export function createApp(options?: CreateAppOptions): OpenAPIHono<HonoEnv> {
       openapi: '3.0.0',
       info: {
         title: 'ManVerse API',
-        version: '2.1.1',
+        version: '2.1.2',
       },
       servers: [
         {

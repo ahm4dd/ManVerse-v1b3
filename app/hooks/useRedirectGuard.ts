@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { anilistApi } from '../lib/anilist';
+import { resolveDesktopApiUrl, setRuntimeApiUrl, setRuntimeInternalToken } from '../lib/api-client';
+import { useApiReady } from '../lib/api-ready';
 import {
   confirmRedirectUri,
   getExpectedAniListRedirectUrl,
@@ -62,9 +64,11 @@ export const useRedirectGuard = ({
   notify,
   onRestartRequired,
 }: UseRedirectGuardOptions): UseRedirectGuardResult => {
+  const apiReady = useApiReady();
   const [redirectGuard, setRedirectGuard] = useState<RedirectGuardState | null>(null);
   const [showRedirectModal, setShowRedirectModalState] = useState(false);
   const [redirectModalReason, setRedirectModalReason] = useState<RedirectModalReason>(null);
+  const pendingRecheckRef = useRef(false);
 
   const setShowRedirectModal = (open: boolean) => {
     setShowRedirectModalState(open);
@@ -107,19 +111,21 @@ export const useRedirectGuard = ({
       const guard: RedirectGuardState = {
         expectedRedirectUri,
         configuredRedirectUri: null,
-        mismatch: true,
-        reason: 'missing',
+        mismatch: false,
+        reason: null,
         requiresConfirmation: false,
-        blocked: true,
+        blocked: false,
         source: null,
       };
       setRedirectGuard(guard);
-      if (options?.forceModal) {
-        setRedirectModalReason(options.reason ?? 'error');
+      pendingRecheckRef.current = true;
+      if (options?.forceModal && options?.reason && canManageRedirect && !options?.suppressModal) {
+        setRedirectModalReason(options.reason);
         setShowRedirectModalState(true);
       }
       return guard;
     }
+    pendingRecheckRef.current = false;
 
     // Without keys there is no redirect to get wrong yet; the connect sheet sets both up.
     if (!status.configured) {
@@ -285,9 +291,25 @@ export const useRedirectGuard = ({
   };
 
   const handleCredentialsSaved = async () => {
-    const status = await waitForCredentialStatus();
-    await refreshRedirectGuard({ forceModal: false, autoConfirm: true });
     if (desktopApi.isAvailable) {
+      try {
+        const [apiUrl, internalToken] = await Promise.all([
+          desktopApi.getApiUrl(),
+          desktopApi.getInternalToken(),
+        ]);
+        if (apiUrl) setRuntimeApiUrl(resolveDesktopApiUrl(apiUrl));
+        if (internalToken) setRuntimeInternalToken(internalToken);
+      } catch {
+        // Ignore IPC errors while refreshing runtime API URL.
+      }
+    }
+    const status = await waitForCredentialStatus();
+    const guard = await refreshRedirectGuard({
+      forceModal: false,
+      autoConfirm: true,
+      suppressModal: true,
+    });
+    if (desktopApi.isAvailable && (!status || !status.configured || guard.blocked)) {
       onRestartRequired({
         title: 'Restart to apply AniList credentials',
         description: status
@@ -296,6 +318,12 @@ export const useRedirectGuard = ({
       });
     }
   };
+
+  useEffect(() => {
+    if (!apiReady || !pendingRecheckRef.current) return;
+    pendingRecheckRef.current = false;
+    void refreshRedirectGuard({ suppressModal: true });
+  }, [apiReady]);
 
   const openRedirectFix = () => {
     if (!canManageRedirect) {

@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { anilistApi } from '../lib/anilist';
+import { useApiReady } from '../lib/api-ready';
 import { history, type HistoryItem } from '../lib/history';
 import type { Source } from '../lib/providers';
 import type { ContinueItem } from '../pages/home/types';
@@ -23,13 +24,15 @@ const providerIdOf = (entry: HistoryItem) =>
  * device knows about each series, plus series only read here. Home and History share it.
  */
 export function useContinueReading(user?: { id?: number } | null) {
+  const apiReady = useApiReady();
   const [local, setLocal] = useState(() => history.get());
   const refresh = useCallback(() => setLocal(history.get()), []);
+  const enabled = user?.id !== undefined || !anilistApi.token;
 
   const list = useQuery({
     // Without an account, the list is the one kept on this device.
     queryKey: ['reading-list', user?.id ?? 0],
-    enabled: user?.id !== undefined || !anilistApi.token,
+    enabled: Boolean(enabled && apiReady),
     queryFn: ({ signal }) => anilistApi.getUserReadingList(user?.id ?? 0, { signal }),
     staleTime: 60_000,
     refetchOnMount: true,

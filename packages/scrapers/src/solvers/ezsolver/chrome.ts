@@ -3,6 +3,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { terminateChildProcess, waitForDevToolsWsUrl } from "../../browser/pool.ts";
 import { CdpConnection } from "./cdp.ts";
 
 const CHROME_ARGS = [
@@ -193,9 +194,12 @@ export class Browser {
     if (process.platform === "linux" && process.geteuid?.() === 0) args.push("--no-sandbox");
     args.push("about:blank");
 
-    const child = spawn(executablePath, args, { stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(executablePath, args, {
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+    });
     try {
-      const cdp = await CdpConnection.connect(await devtoolsUrl(child));
+      const cdp = await CdpConnection.connect(await devtoolsUrl(child, userDataDir));
       const { targetInfos } = await cdp.send<{ targetInfos: { targetId: string; type: string }[] }>(
         "Target.getTargets",
       );
@@ -208,7 +212,7 @@ export class Browser {
       });
       return new Browser(child, cdp, new Page(cdp, sessionId));
     } catch (error) {
-      child.kill("SIGKILL");
+      terminateChildProcess(child);
       throw error;
     }
   }
@@ -219,12 +223,13 @@ export class Browser {
       if (this.child.exitCode !== null || this.child.signalCode !== null) resolve();
       else this.child.once("exit", () => resolve());
     });
-    const killer = setTimeout(() => this.child.kill("SIGKILL"), 3000);
+    const killer = setTimeout(() => terminateChildProcess(this.child), 3000);
+    killer.unref?.();
     try {
       await this.cdp.send("Browser.close", {}, undefined, 2000);
     } catch {
       // Chrome is already gone or hung; kill it instead.
-      this.child.kill("SIGKILL");
+      terminateChildProcess(this.child);
     }
     await exited;
     clearTimeout(killer);
@@ -232,30 +237,6 @@ export class Browser {
   }
 }
 
-function devtoolsUrl(child: ChildProcess): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let output = "";
-    const timer = setTimeout(() => fail("Chrome did not open its debugging port in 30s"), 30_000);
-    const fail = (message: string) => {
-      clearTimeout(timer);
-      reject(new Error(message));
-    };
-    const onData = (chunk: Buffer) => {
-      output += chunk.toString();
-      const match = output.match(/DevTools listening on (ws:\/\/\S+)\s/);
-      if (!match) return;
-      clearTimeout(timer);
-      child.stderr!.off("data", onData);
-      child.stderr!.resume(); // keep draining so Chrome never blocks on a full pipe
-      resolve(match[1]!);
-    };
-    child.stderr!.on("data", onData);
-    child.once("error", (error) => fail(`Could not start Chrome: ${error.message}`));
-    child.once("exit", (code) =>
-      fail(
-        `Chrome exited (code ${code}) before it was ready. ` +
-          "Is another Chrome already using the same profile directory?",
-      ),
-    );
-  });
+function devtoolsUrl(child: ChildProcess, userDataDir: string): Promise<string> {
+  return waitForDevToolsWsUrl(child, userDataDir, 30_000);
 }

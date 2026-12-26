@@ -108,7 +108,7 @@ export class AniListService {
 
   private getAuthClient(redirectUri?: string): AniListAuth {
     const port = process.env.PORT || '3001';
-    const fallbackRedirectUri = `http://localhost:${port}/api/auth/anilist/callback`;
+    const fallbackRedirectUri = `http://127.0.0.1:${port}/api/auth/anilist/callback`;
     const resolvedRedirectUri =
       redirectUri || process.env.ANILIST_REDIRECT_URI || fallbackRedirectUri;
     return new AniListAuth({

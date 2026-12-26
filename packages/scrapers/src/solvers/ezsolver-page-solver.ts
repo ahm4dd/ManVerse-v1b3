@@ -18,7 +18,18 @@ import type {
 } from './types.ts';
 
 const DEFAULT_WAIT_MS = 30_000;
+const DEFAULT_IDLE_CLOSE_MS = 120_000;
 const MAX_RESOURCE_BYTES = 32 * 1024 * 1024;
+const PROFILE_RM_OPTIONS = {
+  recursive: true,
+  force: true,
+  maxRetries: 5,
+  retryDelay: 200,
+} as const;
+
+export interface EzSolverOptions {
+  idleCloseMs?: number;
+}
 
 interface Settled {
   url: string;
@@ -37,7 +48,34 @@ export class EzSolverPageSolver implements PageSolver {
   private browser: Browser | null = null;
   private display: Display | null = null;
   private profile: string | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeOps = 0;
+  private readonly idleCloseMs: number;
   private readonly queue = createQueue();
+
+  constructor(options: EzSolverOptions = {}) {
+    this.idleCloseMs = options.idleCloseMs ?? DEFAULT_IDLE_CLOSE_MS;
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleClose(): void {
+    this.clearIdleTimer();
+    if (this.activeOps > 0 || (!this.browser && !this.display && !this.profile)) return;
+    if (this.idleCloseMs <= 0) return;
+
+    this.idleTimer = setTimeout(() => {
+      if (this.activeOps === 0) {
+        void this.close();
+      }
+    }, this.idleCloseMs);
+    this.idleTimer.unref?.();
+  }
 
   private async start(): Promise<Browser> {
     if (this.browser) return this.browser;
@@ -61,7 +99,16 @@ export class EzSolverPageSolver implements PageSolver {
 
   /** The original EzSolver function: a token from a widget rendered on `siteurl`. */
   solveTurnstile(sitekey: string, siteurl: string, timeoutSeconds = 45): Promise<string> {
-    return this.queue(async () => solveOnPage((await this.start()).page, sitekey, siteurl, timeoutSeconds));
+    return this.queue(async () => {
+      this.clearIdleTimer();
+      this.activeOps += 1;
+      try {
+        return await solveOnPage((await this.start()).page, sitekey, siteurl, timeoutSeconds);
+      } finally {
+        this.activeOps = Math.max(0, this.activeOps - 1);
+        this.scheduleIdleClose();
+      }
+    });
   }
 
   private run<T>(
@@ -70,6 +117,8 @@ export class EzSolverPageSolver implements PageSolver {
     task: (page: Page) => Promise<T>,
   ): Promise<T> {
     return this.queue(async () => {
+      this.clearIdleTimer();
+      this.activeOps += 1;
       try {
         return await task((await this.start()).page);
       } catch (error) {
@@ -81,6 +130,9 @@ export class EzSolverPageSolver implements PageSolver {
           `EzSolver failed: ${error instanceof Error ? error.message : String(error)}`,
           { provider, url: request.url, cause: error },
         );
+      } finally {
+        this.activeOps = Math.max(0, this.activeOps - 1);
+        this.scheduleIdleClose();
       }
     }, request.signal);
   }
@@ -176,11 +228,12 @@ export class EzSolverPageSolver implements PageSolver {
   }
 
   async close(): Promise<void> {
+    this.clearIdleTimer();
     await this.stopBrowser();
     this.display?.stop();
     this.display = null;
     if (this.profile) {
-      await rm(this.profile, { recursive: true, force: true });
+      await rm(this.profile, PROFILE_RM_OPTIONS);
       this.profile = null;
     }
   }

@@ -4,8 +4,13 @@ import { BrowserPool } from './browser/pool.ts';
 import { ProviderHttpClient } from './http/client.ts';
 import { fetchTextWithClearance } from './solvers/fetch.ts';
 import { createQueue } from './solvers/queue.ts';
-import { createPageSolver, FlareSolverrPageSolver, type PageSolver } from './solvers/index.ts';
-import type { ScrapeContext } from './types.ts';
+import {
+  AutoPageSolver,
+  createPageSolver,
+  FlareSolverrPageSolver,
+  type PageSolver,
+} from './solvers/index.ts';
+import { ScraperError, type ScrapeContext } from './types.ts';
 
 const URL_OK = 'https://toonily.com/serie/a/';
 const challenge = async () =>
@@ -42,6 +47,7 @@ test('solvers are off unless MANVERSE_SOLVER asks for one', () => {
   assert.equal(createPageSolver({ MANVERSE_SOLVER: 'none' }), undefined);
   assert.equal(createPageSolver({ MANVERSE_SOLVER: 'FlareSolverr' })?.id, 'flaresolverr');
   assert.equal(createPageSolver({ MANVERSE_SOLVER: 'ezsolver' })?.id, 'ezsolver');
+  assert.equal(createPageSolver({ MANVERSE_SOLVER: 'auto' })?.id, 'auto');
   assert.throws(() => createPageSolver({ MANVERSE_SOLVER: 'nope' }), /Unknown MANVERSE_SOLVER/);
 });
 
@@ -163,4 +169,162 @@ test('an aborted caller is released, and the next task still waits its turn', as
   finish();
   await second;
   assert.deepEqual(order, ['first', 'second']);
+});
+
+test('AutoPageSolver falls back to lazy EzSolver on BROWSER_UNAVAILABLE and caches unreachable cooldown', async () => {
+  let nowMs = 1_000;
+  let flareCalls = 0;
+  let flareDown = true;
+  let ezCreated = 0;
+  let ezClosed = 0;
+  let flareClosed = 0;
+
+  const flaresolverr: PageSolver = {
+    id: 'flaresolverr',
+    fetchPage: async (_provider, req) => {
+      flareCalls += 1;
+      if (flareDown) {
+        throw new ScraperError('BROWSER_UNAVAILABLE', 'FlareSolverr down');
+      }
+      return { url: req.url, status: 200, html: '<title>FromFlare</title>' };
+    },
+    fetchResource: async (_provider, req) => {
+      flareCalls += 1;
+      if (flareDown) {
+        throw new ScraperError('BROWSER_UNAVAILABLE', 'FlareSolverr down');
+      }
+      return {
+        url: req.url,
+        status: 200,
+        contentType: 'image/png',
+        body: new Uint8Array([9]),
+      };
+    },
+    close: async () => {
+      flareClosed += 1;
+    },
+  };
+
+  const ezsolver: PageSolver = {
+    id: 'ezsolver',
+    fetchPage: async (_provider, req) => ({
+      url: req.url,
+      status: 200,
+      html: '<title>FromEz</title>',
+    }),
+    fetchResource: async (_provider, req) => ({
+      url: req.url,
+      status: 200,
+      contentType: 'image/webp',
+      body: new Uint8Array([7, 8]),
+    }),
+    close: async () => {
+      ezClosed += 1;
+    },
+  };
+
+  const auto = new AutoPageSolver({
+    flaresolverr,
+    createEzSolver: () => {
+      ezCreated += 1;
+      return ezsolver;
+    },
+    cooldownMs: 60_000,
+    now: () => nowMs,
+  });
+
+  // First call hits FlareSolverr, gets BROWSER_UNAVAILABLE, lazily constructs EzSolver, and delegates.
+  assert.equal(ezCreated, 0);
+  const page1 = await auto.fetchPage('Toonily', { url: URL_OK });
+  assert.equal(page1.html, '<title>FromEz</title>');
+  assert.equal(flareCalls, 1);
+  assert.equal(ezCreated, 1);
+
+  // Within the 60s cooldown, FlareSolverr is skipped for both fetchPage and fetchResource.
+  nowMs += 30_000;
+  const res1 = await auto.fetchResource('Toonily', { url: 'https://data.tnlycdn.com/1.webp' });
+  assert.deepEqual([...res1.body], [7, 8]);
+  assert.equal(flareCalls, 1);
+  assert.equal(ezCreated, 1);
+
+  // After cooldown expires, FlareSolverr is tried again and succeeds if back online.
+  nowMs += 31_000;
+  flareDown = false;
+  const page2 = await auto.fetchPage('Toonily', { url: URL_OK });
+  assert.equal(page2.html, '<title>FromFlare</title>');
+  assert.equal(flareCalls, 2);
+
+  await auto.close();
+  assert.equal(flareClosed, 1);
+  assert.equal(ezClosed, 1);
+});
+
+test('AutoPageSolver does not swallow non-connection solver errors', async () => {
+  let ezCreated = 0;
+  const flaresolverr: PageSolver = {
+    id: 'flaresolverr',
+    fetchPage: async () => {
+      throw new ScraperError('UPSTREAM_ERROR', 'Site returned 500');
+    },
+    fetchResource: async () => assert.fail('not used'),
+    close: async () => {},
+  };
+
+  const auto = new AutoPageSolver({
+    flaresolverr,
+    createEzSolver: () => {
+      ezCreated += 1;
+      return fakeSolver({ url: URL_OK, html: 'unused' });
+    },
+  });
+
+  await assert.rejects(auto.fetchPage('Toonily', { url: URL_OK }), {
+    code: 'UPSTREAM_ERROR',
+    message: /Site returned 500/,
+  });
+  assert.equal(ezCreated, 0);
+});
+
+test('fetchTextWithClearance falls back to BrowserPool.harvestClearance when solver throws BROWSER_UNAVAILABLE', async () => {
+  let httpCalls = 0;
+  let harvested = 0;
+
+  const http = new ProviderHttpClient({
+    fetchImpl: async () => {
+      httpCalls += 1;
+      if (httpCalls === 1) {
+        return new Response('<title>Just a moment...</title>', {
+          status: 403,
+          headers: { 'cf-mitigated': 'challenge' },
+        });
+      }
+      return new Response('<html><title>Cleared Series</title></html>', { status: 200 });
+    },
+  });
+
+  const browser = {
+    harvestClearance: async () => {
+      harvested += 1;
+    },
+  } as unknown as BrowserPool;
+
+  const unavailableSolver: PageSolver = {
+    id: 'flaresolverr',
+    fetchPage: async () => {
+      throw new ScraperError('BROWSER_UNAVAILABLE', 'Solver unreachable');
+    },
+    fetchResource: async () => assert.fail('not used'),
+    close: async () => {},
+  };
+
+  const html = await fetchTextWithClearance(
+    { http, browser, solver: unavailableSolver },
+    'Toonily',
+    URL_OK,
+    { referer: 'https://toonily.com/' },
+  );
+
+  assert.equal(html, '<html><title>Cleared Series</title></html>');
+  assert.equal(harvested, 1);
+  assert.equal(httpCalls, 2);
 });

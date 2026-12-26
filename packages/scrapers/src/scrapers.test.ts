@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
+import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { Providers, isAllowedImageUrl } from '@manverse/core';
-import type { BrowserPool } from './browser/pool.ts';
+import {
+  type BrowserPool,
+  parseDevToolsActivePort,
+  readDevToolsActivePort,
+  waitForDevToolsWsUrl,
+} from './browser/pool.ts';
 import { discoverBrowserExecutable } from './browser/discover.ts';
 import { ProviderHttpClient, isCloudflareChallenge } from './http/client.ts';
 import { CookieJar } from './http/cookie-jar.ts';
@@ -155,6 +166,96 @@ describe('discoverBrowserExecutable', () => {
       }),
       linuxCached,
     );
+  });
+
+  it('prefers Chrome before Edge on Windows, checks LOCALAPPDATA Edge, and honors CHROME_PATH after PUPPETEER_EXECUTABLE_PATH', () => {
+    const winChrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+    const winEdge = 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe';
+    const localEdge = 'C:\\Users\\Alice\\AppData\\Local\\Microsoft\\Edge\\Application\\msedge.exe';
+
+    assert.equal(
+      discoverBrowserExecutable({
+        platform: 'win32',
+        homeDir: 'C:\\Users\\Alice',
+        env: { ProgramFiles: 'C:\\Program Files', LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
+        existsSync: (target) => target === winChrome || target === winEdge,
+        readdirSync: () => [],
+      }),
+      winChrome,
+    );
+
+    assert.equal(
+      discoverBrowserExecutable({
+        platform: 'win32',
+        homeDir: 'C:\\Users\\Alice',
+        env: { ProgramFiles: 'C:\\Program Files', LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
+        existsSync: (target) => target === localEdge,
+        readdirSync: () => [],
+      }),
+      localEdge,
+    );
+
+    assert.equal(
+      discoverBrowserExecutable({
+        platform: 'win32',
+        homeDir: 'C:\\Users\\Alice',
+        env: {
+          PUPPETEER_EXECUTABLE_PATH: 'C:\\Custom\\puppeteer-chrome.exe',
+          CHROME_PATH: 'C:\\Custom\\chrome.exe',
+        },
+        existsSync: (target) =>
+          target === 'C:\\Custom\\puppeteer-chrome.exe' || target === 'C:\\Custom\\chrome.exe',
+        readdirSync: () => [],
+      }),
+      'C:\\Custom\\puppeteer-chrome.exe',
+    );
+
+    assert.equal(
+      discoverBrowserExecutable({
+        platform: 'win32',
+        homeDir: 'C:\\Users\\Alice',
+        env: {
+          CHROME_PATH: 'C:\\Custom\\chrome.exe',
+        },
+        existsSync: (target) => target === 'C:\\Custom\\chrome.exe' || target === winChrome,
+        readdirSync: () => [],
+      }),
+      'C:\\Custom\\chrome.exe',
+    );
+  });
+});
+
+describe('DevToolsActivePort discovery', () => {
+  it('parses valid DevToolsActivePort contents and rejects incomplete or invalid ones', () => {
+    assert.equal(
+      parseDevToolsActivePort('54321\r\n/devtools/browser/abc-123\r\n'),
+      'ws://127.0.0.1:54321/devtools/browser/abc-123',
+    );
+    assert.equal(parseDevToolsActivePort('54321\n'), null);
+    assert.equal(parseDevToolsActivePort('not-a-port\n/devtools/browser/abc'), null);
+    assert.equal(parseDevToolsActivePort('99999\n/devtools/browser/abc'), null);
+    assert.equal(parseDevToolsActivePort('9222\ninvalid-path'), null);
+  });
+
+  it('reads DevToolsActivePort from disk and resolves waitForDevToolsWsUrl when stderr is silent', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'manverse-dtp-test-'));
+    try {
+      assert.equal(await readDevToolsActivePort(dir), null);
+
+      const fakeProc = new EventEmitter() as ChildProcess;
+      fakeProc.stderr = new PassThrough();
+
+      const wsUrlPromise = waitForDevToolsWsUrl(fakeProc, dir, 3_000);
+      await writeFile(
+        path.join(dir, 'DevToolsActivePort'),
+        '49152\n/devtools/browser/test-session-id\n',
+        'utf8',
+      );
+      const wsUrl = await wsUrlPromise;
+      assert.equal(wsUrl, 'ws://127.0.0.1:49152/devtools/browser/test-session-id');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
