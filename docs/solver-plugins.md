@@ -3,12 +3,11 @@
 A page solver loads the pages and images that a provider refuses to give ManVerse's HTTP
 client. It is used only after a Cloudflare challenge.
 
-`flaresolverr` is the default everywhere. If no FlareSolverr is running, only challenged requests
-fail. Set `MANVERSE_SOLVER` when you start ManVerse to choose something else:
+`flaresolverr` is the default when running the standalone API, while desktop app builds default to `auto` (tries FlareSolverr first and automatically falls back to `ezsolver`). If neither FlareSolverr nor a system browser is available, only challenged requests fail. Set `MANVERSE_SOLVER` when you start ManVerse to choose something else:
 
 ```bash
 MANVERSE_SOLVER=ezsolver pnpm dev
-MANVERSE_SOLVER=none ./ManVerse_2.0.3_amd64.AppImage
+MANVERSE_SOLVER=none ./ManVerse_2.1.3_amd64.AppImage
 ```
 
 A value set while running `pnpm build:desktop` becomes that build's default.
@@ -19,16 +18,20 @@ Set these on the API process (the desktop app passes them on to its sidecar):
 
 | Variable | Default | Description |
 |---|---|---|
-| `MANVERSE_SOLVER` | `flaresolverr` | `flaresolverr`, `ezsolver`, or `none` |
+| `MANVERSE_SOLVER` | `flaresolverr` (`auto` in desktop) | `flaresolverr`, `ezsolver`, `auto`, or `none` |
 | `MANVERSE_SOLVER_URL` | `http://127.0.0.1:8191` | Server for `flaresolverr` (`FLARESOLVERR_URL` also works) |
+| `MANVERSE_SOLVER_HEADLESS` | `true` | Set to `false` to open a visible Chrome/Edge window for `ezsolver` debugging |
 
 The API prints `ManVerse page solver: <name>` when it starts.
 
 - **`flaresolverr`** is any server that speaks the API below, so a rewrite plugs in by changing the
   URL. Image fetching and real status codes need the patched copy in `EzSolver/FlareSolverr`; the
   published FlareSolverr image has neither.
-- **`ezsolver`** runs inside the API process and needs no server. It opens a visible Chrome window
-  (Xvfb on headless servers) and does not click interactive checks.
+- **`ezsolver`** runs inside the API process and needs no server. It launches Chrome/Edge silently
+  in background headless mode (`--headless=new`, with no visible window popup; set
+  `MANVERSE_SOLVER_HEADLESS=false` to inspect a visible window, using Xvfb on headless servers).
+- **`auto`** tries `flaresolverr` first and seamlessly falls back to `ezsolver` if FlareSolverr is
+  not running locally.
 
 ```bash
 docker build -t flaresolverr-local EzSolver/FlareSolverr

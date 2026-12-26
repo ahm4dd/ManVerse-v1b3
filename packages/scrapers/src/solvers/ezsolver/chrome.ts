@@ -32,6 +32,34 @@ const CHROME_ARGS = [
   "--js-flags=--max-old-space-size=256", // Cap V8 heap to 256MB
 ];
 
+export function isEzSolverHeadless(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.MANVERSE_SOLVER_HEADLESS !== "false";
+}
+
+export function buildEzSolverLaunchArgs(
+  userDataDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const args = [...CHROME_ARGS];
+  if (isEzSolverHeadless(env)) {
+    args.push("--headless=new");
+  }
+  if (
+    platform === "win32"
+      ? env.PUPPETEER_DISABLE_GPU !== "false"
+      : env.PUPPETEER_DISABLE_GPU === "true"
+  ) {
+    args.push("--disable-gpu");
+  }
+  args.push(`--user-data-dir=${userDataDir}`, "--remote-debugging-port=0");
+  if (platform === "linux" && process.geteuid?.() === 0) {
+    args.push("--no-sandbox");
+  }
+  args.push("about:blank");
+  return args;
+}
+
 export interface Display {
   name: string;
   stop(): void;
@@ -190,9 +218,7 @@ export class Browser {
   }
 
   static async launch(executablePath: string, userDataDir: string): Promise<Browser> {
-    const args = [...CHROME_ARGS, `--user-data-dir=${userDataDir}`, "--remote-debugging-port=0"];
-    if (process.platform === "linux" && process.geteuid?.() === 0) args.push("--no-sandbox");
-    args.push("about:blank");
+    const args = buildEzSolverLaunchArgs(userDataDir);
 
     const child = spawn(executablePath, args, {
       stdio: ["ignore", "ignore", "pipe"],

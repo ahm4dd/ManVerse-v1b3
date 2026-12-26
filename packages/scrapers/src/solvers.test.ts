@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BrowserPool } from './browser/pool.ts';
 import { ProviderHttpClient } from './http/client.ts';
+import { buildEzSolverLaunchArgs, isEzSolverHeadless } from './solvers/ezsolver/chrome.ts';
 import { fetchTextWithClearance } from './solvers/fetch.ts';
 import { createQueue } from './solvers/queue.ts';
 import {
@@ -327,4 +328,37 @@ test('fetchTextWithClearance falls back to BrowserPool.harvestClearance when sol
   assert.equal(html, '<html><title>Cleared Series</title></html>');
   assert.equal(harvested, 1);
   assert.equal(httpCalls, 2);
+});
+
+test('EzSolver launches silently with --headless=new by default and honors opt-out', () => {
+  assert.equal(isEzSolverHeadless({}), true);
+  assert.equal(isEzSolverHeadless({ MANVERSE_SOLVER_HEADLESS: 'true' }), true);
+  assert.equal(isEzSolverHeadless({ MANVERSE_SOLVER_HEADLESS: 'false' }), false);
+
+  const winArgs = buildEzSolverLaunchArgs('C:\\Temp\\ez', {}, 'win32');
+  assert.ok(winArgs.includes('--headless=new'));
+  assert.ok(winArgs.includes('--disable-gpu'));
+  assert.ok(winArgs.includes('--user-data-dir=C:\\Temp\\ez'));
+
+  const winGpuOptOut = buildEzSolverLaunchArgs(
+    'C:\\Temp\\ez',
+    { PUPPETEER_DISABLE_GPU: 'false' },
+    'win32',
+  );
+  assert.ok(winGpuOptOut.includes('--headless=new'));
+  assert.ok(!winGpuOptOut.includes('--disable-gpu'));
+
+  const macArgs = buildEzSolverLaunchArgs('/tmp/ez', {}, 'darwin');
+  assert.ok(macArgs.includes('--headless=new'));
+  assert.ok(!macArgs.includes('--disable-gpu'));
+
+  const linuxArgs = buildEzSolverLaunchArgs('/tmp/ez', {}, 'linux');
+  assert.ok(linuxArgs.includes('--headless=new'));
+
+  const visibleArgs = buildEzSolverLaunchArgs(
+    '/tmp/ez',
+    { MANVERSE_SOLVER_HEADLESS: 'false' },
+    'win32',
+  );
+  assert.ok(!visibleArgs.includes('--headless=new'));
 });

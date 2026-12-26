@@ -6,7 +6,13 @@ import type { ProviderType } from '@manverse/core';
 import { discoverBrowserExecutable } from '../browser/discover.ts';
 import { ScraperError } from '../types.ts';
 import { isChallengeText } from './challenge.ts';
-import { Browser, startXvfbIfNeeded, type Display, type Page } from './ezsolver/chrome.ts';
+import {
+  Browser,
+  isEzSolverHeadless,
+  startXvfbIfNeeded,
+  type Display,
+  type Page,
+} from './ezsolver/chrome.ts';
 import { solveOnPage } from './ezsolver/solver.ts';
 import { createQueue } from './queue.ts';
 import type {
@@ -40,8 +46,9 @@ interface Settled {
 }
 
 /**
- * EzSolver as a page solver: a visible Chrome (Xvfb on headless servers) loads the
- * page and waits for any check to pass by itself. It does not click the check.
+ * EzSolver as a page solver: launches Chrome/Edge silently (`--headless=new` by default,
+ * or a visible window + Xvfb when `MANVERSE_SOLVER_HEADLESS=false`) and waits for any check
+ * to clear without interactive clicking.
  */
 export class EzSolverPageSolver implements PageSolver {
   readonly id = 'ezsolver';
@@ -83,7 +90,9 @@ export class EzSolverPageSolver implements PageSolver {
     if (!executable) {
       throw new ScraperError('BROWSER_UNAVAILABLE', 'No system Chromium/Chrome/Edge executable found');
     }
-    this.display ??= await startXvfbIfNeeded();
+    if (!isEzSolverHeadless()) {
+      this.display ??= await startXvfbIfNeeded();
+    }
     this.profile ??= await mkdtemp(path.join(tmpdir(), 'manverse-ezsolver-'));
     this.browser = await Browser.launch(executable, this.profile);
     return this.browser;

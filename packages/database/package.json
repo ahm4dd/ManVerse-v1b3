@@ -1,6 +1,6 @@
 {
   "name": "@manverse/database",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "license": "Apache-2.0",
   "description": "SQLite persistence layer for ManVerse",
   "main": "./src/index.ts",
