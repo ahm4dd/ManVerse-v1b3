@@ -1,4 +1,4 @@
-import type { TargetAndTransition, Transition } from 'framer-motion';
+import type { Target, Transition } from 'framer-motion';
 
 export const MOTION_DURATION = {
   xs: 0.12,
@@ -15,9 +15,9 @@ export const MOTION_EASE = {
 } as const;
 
 type MotionVariant = {
-  initial: TargetAndTransition;
-  animate: TargetAndTransition;
-  exit: TargetAndTransition;
+  initial: Target;
+  animate: Target;
+  exit: Target;
   transition: Transition;
 };
 
@@ -119,8 +119,9 @@ export function getShellSectionMotion(index: number, reduced: boolean) {
   }
 
   return {
-    initial: { opacity: 0, y: 12, filter: 'blur(8px)' },
-    animate: { opacity: 1, y: 0, filter: 'blur(0px)' },
+    // No `filter` here: it would stop the glass inside from blurring the page.
+    initial: { opacity: 0, y: 12 },
+    animate: { opacity: 1, y: 0 },
     transition: {
       delay: Math.min(index, 6) * 0.06,
       duration: MOTION_DURATION.lg,
@@ -172,5 +173,22 @@ export function getFloatingButtonMotion(reduced: boolean) {
     transition: { duration: MOTION_DURATION.md, ease: MOTION_EASE.emphasized } satisfies Transition,
     whileHover: { scale: 1.06, y: -2 },
     whileTap: { scale: 0.96 },
+  };
+}
+
+/** Springs tuned to settle quickly without a visible bounce. */
+export const SPRING = {
+  snappy: { type: 'spring', stiffness: 520, damping: 38, mass: 0.8 },
+  gentle: { type: 'spring', stiffness: 260, damping: 32, mass: 0.9 },
+} as const satisfies Record<string, Transition>;
+
+export function getSheetMotion(reduced: boolean) {
+  if (reduced) {
+    return { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } };
+  }
+  return {
+    initial: { opacity: 0, y: 28, scale: 0.97 },
+    animate: { opacity: 1, y: 0, scale: 1, transition: SPRING.gentle },
+    exit: { opacity: 0, y: 14, scale: 0.98, transition: { duration: MOTION_DURATION.sm } },
   };
 }

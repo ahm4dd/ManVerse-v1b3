@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef, ReactNode } from 'react';
 import { XIcon, CheckCircleIcon, AlertCircleIcon, InfoIcon } from '../components/Icons';
 
 type NotificationType = 'success' | 'error' | 'info' | 'warning';
@@ -25,30 +25,49 @@ export const useNotification = () => {
 
 export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  const timersRef = useRef<Map<number, number>>(new Map());
+  const nextIdRef = useRef(1);
 
-  const notify = useCallback((message: string, type: NotificationType = 'info', duration: number = 4000) => {
-    const id = Date.now();
-    setNotifications(prev => [...prev, { id, message, type }]);
-
-    setTimeout(() => {
-      setNotifications(prev => prev.filter(n => n.id !== id));
-    }, duration);
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      timers.forEach((timerId) => window.clearTimeout(timerId));
+      timers.clear();
+    };
   }, []);
 
-  const removeNotification = (id: number) => {
+  const notify = useCallback((message: string, type: NotificationType = 'info', duration: number = 4000) => {
+    const id = nextIdRef.current++;
+    setNotifications(prev => [...prev, { id, message, type }]);
+
+    const timerId = window.setTimeout(() => {
+      timersRef.current.delete(id);
+      setNotifications(prev => prev.filter(n => n.id !== id));
+    }, duration);
+    timersRef.current.set(id, timerId);
+  }, []);
+
+  const removeNotification = useCallback((id: number) => {
+    const timerId = timersRef.current.get(id);
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+      timersRef.current.delete(id);
+    }
     setNotifications(prev => prev.filter(n => n.id !== id));
-  };
+  }, []);
+
+  const contextValue = useMemo(() => ({ notify }), [notify]);
 
   return (
-    <NotificationContext.Provider value={{ notify }}>
+    <NotificationContext.Provider value={contextValue}>
       {children}
       
       {/* Toast Container */}
-      <div className="fixed top-20 right-4 sm:right-6 z-[100] flex flex-col gap-3 max-w-sm w-full pointer-events-none">
+      <div className="fixed top-20 left-4 right-4 sm:left-auto sm:right-6 sm:w-full sm:max-w-sm z-[100] flex flex-col gap-3 pointer-events-none">
         {notifications.map((notification) => (
           <div 
             key={notification.id}
-            className={`pointer-events-auto flex items-start gap-3 p-4 rounded-xl shadow-2xl backdrop-blur-xl border animate-fade-in transition-all transform ${
+            className={`pointer-events-auto flex items-start gap-3 p-4 rounded-xl shadow-2xl backdrop-blur-xl border animate-fade-in ${
                 notification.type === 'success' ? 'bg-green-500/10 border-green-500/20 text-green-200' :
                 notification.type === 'error' ? 'bg-red-500/10 border-red-500/20 text-red-200' :
                 notification.type === 'warning' ? 'bg-yellow-500/10 border-yellow-500/20 text-yellow-200' :

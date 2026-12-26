@@ -10,8 +10,8 @@
       "DOM.Iterable"
     ],
     "skipLibCheck": true,
+    "strict": true,
     "types": [
-      "node",
       "vite/client"
     ],
     "moduleResolution": "bundler",

@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { desktopApi } from './desktop';
 
 export type Theme =
   | 'cosmic'
@@ -44,9 +45,24 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
+const DESIGN_KEY = 'manverse_design';
+const DESIGN_VERSION = 'glass-1';
 const THEME_OVERRIDES_KEY = 'manverse_theme_overrides';
 const CUSTOM_THEMES_KEY = 'manverse_custom_themes_v1';
 const ACTIVE_CUSTOM_THEME_KEY = 'manverse_active_custom_theme';
+const THEME_BG_HEX: Record<Theme, string> = {
+  cosmic: '#0f0f12',
+  paper: '#f5f5f4',
+  cyberpunk: '#050505',
+  luxury: '#050505',
+  liquid: '#0c0c10',
+  ocean: '#050e18',
+  innovation: '#04080c',
+  minimal: '#f3f4f6',
+  galaxy: '#060916',
+  custom: '#050505',
+};
+
 const DEFAULT_THEME_OVERRIDES: ThemeOverrides = {
   enabled: false,
   primary: '#d4af37',
@@ -96,6 +112,25 @@ const luminance = (rgb: number[]) => {
   return 0.2126 * ra + 0.7152 * ga + 0.0722 * ba;
 };
 
+const contrast = (a: number[], b: number[]) => {
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (high + 0.05) / (low + 0.05);
+};
+
+const readableTint = (
+  text: number[],
+  background: number[],
+  ratio: number,
+  behind: number[][],
+  target: number,
+) => {
+  for (let tint = ratio; tint > 0; tint -= 0.05) {
+    const color = mixColors(text, background, tint);
+    if (behind.every((surface) => contrast(color, surface) >= target)) return color;
+  }
+  return text;
+};
+
 const applyOverrides = (root: HTMLElement, overrides: ThemeOverrides) => {
   if (!overrides.enabled) {
     [
@@ -112,6 +147,7 @@ const applyOverrides = (root: HTMLElement, overrides: ThemeOverrides) => {
       '--c-secondary',
       '--c-bg-contrast',
     ].forEach((key) => root.style.removeProperty(key));
+    root.style.colorScheme = '';
     return;
   }
 
@@ -123,10 +159,13 @@ const applyOverrides = (root: HTMLElement, overrides: ThemeOverrides) => {
   const textMain = hexToRgb(overrides.textMain) || hexToRgb(DEFAULT_THEME_OVERRIDES.textMain)!;
 
   const primaryHover = adjustColor(primary, -0.12);
-  const onPrimary = luminance(primary) > 0.55 ? [0, 0, 0] : [255, 255, 255];
-  const textSecondary = mixColors(textMain, background, 0.25);
-  const textMuted = mixColors(textMain, background, 0.5);
-  const textFaint = mixColors(textMain, background, 0.65);
+  const onPrimary =
+    contrast(primary, [0, 0, 0]) >= contrast(primary, [255, 255, 255]) ? [0, 0, 0] : [255, 255, 255];
+  const behind = [background, surface];
+  // Start from a soft tint and pull it back toward the main text until it reads on both surfaces.
+  const textSecondary = readableTint(textMain, background, 0.25, behind, 7.5);
+  const textMuted = readableTint(textMain, background, 0.5, behind, 5.8);
+  const textFaint = readableTint(textMain, background, 0.65, behind, 4.6);
   const secondary = textSecondary;
   const bgContrast = (() => {
     if (overrides.contrastMode === 'light') return [255, 255, 255];
@@ -136,6 +175,7 @@ const applyOverrides = (root: HTMLElement, overrides: ThemeOverrides) => {
     return [0, 0, 0];
   })();
 
+  root.style.colorScheme = luminance(background) > 0.5 ? 'light' : 'dark';
   root.style.setProperty('--c-primary', rgbToCss(primary));
   root.style.setProperty('--c-primary-hover', rgbToCss(primaryHover));
   root.style.setProperty('--c-on-primary', rgbToCss(onPrimary));
@@ -153,8 +193,12 @@ const applyOverrides = (root: HTMLElement, overrides: ThemeOverrides) => {
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setTheme] = useState<Theme>(() => {
     if (typeof window !== 'undefined') {
+      // The redesign moves everyone to the glass look once; choosing another theme still sticks.
+      if (localStorage.getItem(DESIGN_KEY) !== DESIGN_VERSION) {
+        localStorage.setItem(DESIGN_KEY, DESIGN_VERSION);
+        return 'liquid';
+      }
       const stored = localStorage.getItem('manverse_theme') as Theme;
-      // Validate stored theme is valid, otherwise fallback to luxury
       if (
         [
           'cosmic',
@@ -172,7 +216,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return stored;
       }
     }
-    return 'luxury';
+    return 'liquid';
   });
 
   const [themeOverrides, setThemeOverrides] = useState<ThemeOverrides>(() => {
@@ -186,7 +230,35 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return DEFAULT_THEME_OVERRIDES;
     }
   });
-  const [themePreview, setThemePreview] = useState<ThemeOverrides | null>(null);
+  const [themePreview, setThemePreviewState] = useState<ThemeOverrides | null>(null);
+  const previewFrameRef = useRef<number>(0);
+  const pendingPreviewRef = useRef<ThemeOverrides | null>(null);
+
+  const setThemePreview = useCallback((overrides: ThemeOverrides | null) => {
+    pendingPreviewRef.current = overrides;
+    if (typeof window === 'undefined' || overrides === null) {
+      if (previewFrameRef.current) {
+        cancelAnimationFrame(previewFrameRef.current);
+        previewFrameRef.current = 0;
+      }
+      setThemePreviewState(overrides);
+      return;
+    }
+    if (previewFrameRef.current) return;
+    previewFrameRef.current = requestAnimationFrame(() => {
+      previewFrameRef.current = 0;
+      setThemePreviewState(pendingPreviewRef.current);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (previewFrameRef.current) {
+        cancelAnimationFrame(previewFrameRef.current);
+        previewFrameRef.current = 0;
+      }
+    };
+  }, []);
   const [customThemes, setCustomThemes] = useState<CustomTheme[]>(() => {
     if (typeof window === 'undefined') return [];
     try {
@@ -251,23 +323,40 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       localStorage.setItem(THEME_OVERRIDES_KEY, JSON.stringify(themeOverrides));
     }
     applyOverrides(root, activeOverrides);
+    if (desktopApi.isAvailable) {
+      const bgHex =
+        theme === 'custom' && activeOverrides.enabled
+          ? normalizeHex(activeOverrides.background) ?? THEME_BG_HEX.custom
+          : THEME_BG_HEX[theme];
+      void desktopApi.setWindowBackgroundColor?.(bgHex);
+    }
   }, [theme, themeOverrides, themePreview]);
 
+  const contextValue = useMemo(
+    () => ({
+      theme,
+      setTheme,
+      themeOverrides,
+      setThemeOverrides,
+      themePreview,
+      setThemePreview,
+      customThemes,
+      setCustomThemes,
+      activeCustomThemeId,
+      setActiveCustomThemeId,
+    }),
+    [
+      theme,
+      themeOverrides,
+      themePreview,
+      setThemePreview,
+      customThemes,
+      activeCustomThemeId,
+    ],
+  );
+
   return (
-    <ThemeContext.Provider
-      value={{
-        theme,
-        setTheme,
-        themeOverrides,
-        setThemeOverrides,
-        themePreview,
-        setThemePreview,
-        customThemes,
-        setCustomThemes,
-        activeCustomThemeId,
-        setActiveCustomThemeId,
-      }}
-    >
+    <ThemeContext.Provider value={contextValue}>
       {children}
     </ThemeContext.Provider>
   );
@@ -289,7 +378,7 @@ export const themes: { id: Theme; name: string; color: string }[] = [
   { id: 'cyberpunk', name: 'Cyberpunk', color: '#00ff9f' },
   { id: 'cosmic', name: 'Cosmic', color: '#6366f1' },
   { id: 'paper', name: 'Paper', color: '#ea580c' },
-  { id: 'liquid', name: 'Liquid Glass', color: '#7dd3fc' },
+  { id: 'liquid', name: 'Liquid Glass', color: '#f2b880' },
   { id: 'luxury', name: 'Luxury', color: '#d4af37' },
   { id: 'custom', name: 'Custom', color: '#9ca3af' },
 ];

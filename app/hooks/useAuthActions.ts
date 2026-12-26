@@ -1,6 +1,8 @@
 import { useCallback } from 'react';
 import { anilistApi } from '../lib/anilist';
 import { desktopApi } from '../lib/desktop';
+import { startAniListSignIn } from '../lib/connect';
+import { openExternal } from '../lib/external';
 import type { NavOptions, View } from '../lib/navigation';
 
 type Notify = (
@@ -17,8 +19,6 @@ interface UseAuthActionsOptions {
   loadUser: () => Promise<void>;
   ensureRedirectReady: () => Promise<boolean>;
   notify: Notify;
-  onShowSetupGuide: () => void;
-  onOpenRedirectFix: () => void;
   onCloseAuthMenus: () => void;
 }
 
@@ -28,8 +28,6 @@ export const useAuthActions = ({
   loadUser,
   ensureRedirectReady,
   notify,
-  onShowSetupGuide,
-  onOpenRedirectFix,
   onCloseAuthMenus,
 }: UseAuthActionsOptions) => {
   const handleLogout = useCallback(() => {
@@ -59,7 +57,7 @@ export const useAuthActions = ({
     }
 
     try {
-      window.open('https://anilist.co', '_blank', 'noopener');
+      void openExternal('https://anilist.co');
     } catch {
       // Ignore popup issues.
     }
@@ -82,21 +80,12 @@ export const useAuthActions = ({
       const canLogin = await ensureRedirectReady();
       if (!canLogin) return;
 
-      const authUrl = await anilistApi.getLoginUrl();
-      window.location.href = authUrl;
+      await startAniListSignIn();
     } catch (error) {
       console.error('Failed to start AniList login', error);
-      const status = await anilistApi.getCredentialStatus();
-      if (!status?.configured) {
-        notify('AniList is not configured yet. Open the setup guide to continue.', 'warning');
-        onShowSetupGuide();
-        return;
-      }
-
-      notify('AniList login failed. Check your credentials and API log.', 'error');
-      onOpenRedirectFix();
+      notify('AniList sign-in could not start.', 'error');
     }
-  }, [ensureRedirectReady, notify, onShowSetupGuide, onOpenRedirectFix]);
+  }, [ensureRedirectReady, notify]);
 
   const handleDemoLogin = useCallback(() => {
     anilistApi.setToken('DEMO_MODE_TOKEN');

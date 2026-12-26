@@ -25,5 +25,7 @@ export interface AuthUser {
   id: number | null;
   username?: string;
   isGuest?: boolean;
+  guestId?: string;
+  sid?: string;
   anilistToken?: string;
 }

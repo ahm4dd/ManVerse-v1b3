@@ -1,6 +1,7 @@
 export const PDFConstants = {
-  CONCURRENCY: 10,
-  BATCH_SIZE: 10,
-  OUTPUT_FORMAT: 'png' as const,
+  CONCURRENCY: 3,
+  BATCH_SIZE: 3,
+  MAX_PDF_PAGE_POINTS: 14_400,
+  WEBP_JPEG_QUALITY: 88,
   DEFAULT_MARGIN: 0,
 };

@@ -2,6 +2,13 @@ import {
   Series,
   SeriesDetails,
   ChapterPage,
+  DownloadJobStatus,
+  DownloadJob,
+  DownloadedSeries,
+  DownloadedChapter,
+  DownloadedSeriesDetails,
+  DownloadTicket,
+  DownloadedChapterPages,
   ScraperLogHealth,
   ScraperLogEvent,
   ScraperLoggingStatus,
@@ -13,9 +20,10 @@ import {
   PerfEventCategory,
 } from '../types';
 import { anilistApi, SearchFilters } from './anilist';
-import { apiRequest, getApiUrl, getStoredToken } from './api-client';
+import { apiRequest, getApiUrl } from './api-client';
 import {
   Providers,
+  allProviderOptions,
   type ProviderType,
   type Source,
   isProviderSource,
@@ -24,56 +32,16 @@ import {
   providerReferer,
 } from './providers';
 
-export type { Source };
-
-export type DownloadJobStatus = 'queued' | 'downloading' | 'completed' | 'failed' | 'canceled';
-
-export interface DownloadJob {
-  id: string;
-  provider: string;
-  providerSeriesId: string;
-  providerMangaId?: number;
-  chapterId?: string;
-  chapterUrl?: string;
-  chapterNumber: string;
-  chapterTitle?: string;
-  seriesTitle?: string;
-  seriesImage?: string;
-  status: DownloadJobStatus;
-  progress?: {
-    total: number;
-    current: number;
-    currentFile?: string;
-  };
-  attempts: number;
-  maxAttempts: number;
-  error?: string;
-  filePath?: string;
-  fileSize?: number;
-  downloadId?: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface DownloadedSeries {
-  providerMangaId: number;
-  provider: string;
-  providerSeriesId: string;
-  title: string;
-  image: string | null;
-  chaptersDownloaded: number;
-  totalSize: number;
-  lastDownloaded: number | null;
-}
-
-export interface DownloadedChapter {
-  id: number;
-  providerMangaId: number;
-  chapterNumber: string;
-  filePath: string;
-  fileSize: number | null;
-  downloadedAt: number;
-}
+export type {
+  Source,
+  DownloadJobStatus,
+  DownloadJob,
+  DownloadedSeries,
+  DownloadedChapter,
+  DownloadedSeriesDetails,
+  DownloadTicket,
+  DownloadedChapterPages,
+};
 
 const PROVIDER_CACHE_KEY = 'manverse_provider_cache_v2';
 const MAPPED_CACHE_KEY = 'manverse_provider_mapped_cache_v1';
@@ -100,6 +68,26 @@ type ProviderSearchMeta = {
 const providerSearchCache = new Map<string, ProviderSearchCacheEntry>();
 const providerSearchInFlight = new Map<string, Promise<Series[]>>();
 const providerSearchMetaInFlight = new Map<string, Promise<ProviderSearchMeta>>();
+const providerDetailsInFlight = new Map<string, Promise<SeriesDetails>>();
+const SESSION_PERSIST_DEBOUNCE_MS = 300;
+const sessionPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function scheduleSessionWrite(key: string, buildPayload: () => string) {
+  if (typeof window === 'undefined') return;
+  const existing = sessionPersistTimers.get(key);
+  if (existing !== undefined) {
+    globalThis.clearTimeout(existing);
+  }
+  const timer = globalThis.setTimeout(() => {
+    sessionPersistTimers.delete(key);
+    try {
+      sessionStorage.setItem(key, buildPayload());
+    } catch {
+      // Ignore persistence failures (storage quota, etc)
+    }
+  }, SESSION_PERSIST_DEBOUNCE_MS);
+  sessionPersistTimers.set(key, timer);
+}
 
 function providerDetailsCacheKey(provider: ProviderType, id: string) {
   return `${provider}:${id}`;
@@ -116,14 +104,11 @@ function loadCacheFromSession(key: string) {
 }
 
 function persistCacheToSession(key: string, cache: Map<string, SeriesDetails>) {
-  if (typeof window === 'undefined') return;
-  try {
+  scheduleSessionWrite(key, () => {
     const entries = Array.from(cache.entries()).slice(-MAX_PROVIDER_CACHE);
     const payload = Object.fromEntries(entries);
-    sessionStorage.setItem(key, JSON.stringify(payload));
-  } catch {
-    // Ignore persistence failures (storage quota, etc)
-  }
+    return JSON.stringify(payload);
+  });
 }
 
 function loadSearchCacheFromSession() {
@@ -137,14 +122,11 @@ function loadSearchCacheFromSession() {
 }
 
 function persistSearchCacheToSession() {
-  if (typeof window === 'undefined') return;
-  try {
+  scheduleSessionWrite(PROVIDER_SEARCH_CACHE_KEY, () => {
     const entries = Array.from(providerSearchCache.entries()).slice(-MAX_PROVIDER_SEARCH_CACHE);
     const payload = Object.fromEntries(entries);
-    sessionStorage.setItem(PROVIDER_SEARCH_CACHE_KEY, JSON.stringify(payload));
-  } catch {
-    // Ignore persistence failures (storage quota, etc)
-  }
+    return JSON.stringify(payload);
+  });
 }
 
 function clearProviderSearchCache(provider?: ProviderType): number {
@@ -181,6 +163,7 @@ function clearProviderDetailsCache(provider?: ProviderType): number {
   if (!provider) {
     removed = providerDetailsCache.size;
     providerDetailsCache.clear();
+    providerDetailsInFlight.clear();
     persistCacheToSession(PROVIDER_CACHE_KEY, providerDetailsCache);
     return removed;
   }
@@ -188,6 +171,11 @@ function clearProviderDetailsCache(provider?: ProviderType): number {
     if (!key.startsWith(`${provider}:`)) continue;
     providerDetailsCache.delete(key);
     removed += 1;
+  }
+  for (const key of providerDetailsInFlight.keys()) {
+    if (key.startsWith(`${provider}:`)) {
+      providerDetailsInFlight.delete(key);
+    }
   }
   persistCacheToSession(PROVIDER_CACHE_KEY, providerDetailsCache);
   return removed;
@@ -276,7 +264,7 @@ type ProviderSeriesDetails = {
   artist?: string;
   serialization?: string;
   updatedOn?: string;
-  providerMangaId?: number;
+  providerMangaId?: number | null;
   providerId?: string;
 };
 
@@ -305,24 +293,71 @@ type ProviderMapping = {
 };
 
 function encodeChapterId(url: string): string {
-  const base = typeof btoa === 'function' ? btoa(url) : Buffer.from(url, 'utf-8').toString('base64');
-  return base.replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/g, '');
+  const bytes = new TextEncoder().encode(url);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/g, '');
 }
 
+/** Every provider refuses covers to other sites, so they all load through our own API. */
 function proxyProviderImage(image: string, provider: ProviderType): string {
   if (!image) return image;
   if (image.includes('/api/chapters/image?url=')) return image;
-  if (
-    provider !== Providers.Toonily &&
-    provider !== Providers.MangaGG &&
-    provider !== Providers.MangaFire
-  ) {
-    return image;
-  }
   const referer = providerReferer(provider) || providerBaseUrl(provider);
   if (!referer) return image;
   return `${getApiUrl()}/api/chapters/image?url=${encodeURIComponent(image)}&referer=${encodeURIComponent(referer)}`;
 }
+
+function resolveApiRelativeUrl(url: string): string {
+  if (!url) return url;
+  if (/^https?:\/\//i.test(url)) return url;
+  if (url.startsWith('/')) return `${getApiUrl()}${url}`;
+  return `${getApiUrl()}/${url}`;
+}
+
+function resolveOfflineSeriesImage(series: {
+  providerMangaId: number;
+  provider: string;
+  image: string | null;
+  hasCover?: boolean;
+}): string | null {
+  if (series.hasCover) {
+    return `${getApiUrl()}/api/downloads/series/${series.providerMangaId}/cover`;
+  }
+  if (!series.image) return null;
+  if (allProviderOptions.some((entry) => entry.id === series.provider)) {
+    return proxyProviderImage(series.image, series.provider as ProviderType);
+  }
+  return series.image;
+}
+
+type RawDownloadedSeries = {
+  providerMangaId: number;
+  provider: string;
+  providerSeriesId: string;
+  title: string;
+  image: string | null;
+  anilistId?: number | string | null;
+  chapterCount?: number;
+  chaptersDownloaded?: number;
+  totalSizeBytes?: number;
+  totalSize?: number;
+  latestDownloadedAt?: number | null;
+  lastDownloaded?: number | null;
+  hasCover?: boolean;
+};
+
+type RawDownloadedSeriesDetails = {
+  providerMangaId: number;
+  provider: string;
+  providerSeriesId: string;
+  title: string;
+  image: string | null;
+  hasCover?: boolean;
+  chapters: DownloadedChapter[];
+};
 
 function formatSeriesResult(
   item: ProviderSearchResult['results'][number],
@@ -332,9 +367,13 @@ function formatSeriesResult(
   let latestChapter = rawChapters;
   let updatedAt: number | undefined;
   if (rawChapters) {
-    const chapterMatch = rawChapters.match(/\bchap\s*(\d+(?:\.\d+)?)\b/i);
-    if (chapterMatch?.[1]) {
+    // Providers write this as "Chapter 328", "Ch.353", "chap 12" or "354 Chs.".
+    const chapterMatch = rawChapters.match(/\bch(?:ap(?:ter)?)?\b\.?\s*(\d+(?:\.\d+)?)\b/i);
+    const chapterCount = rawChapters.match(/^\s*(\d+)\s*ch(?:s|apters)\b/i);
+    if (chapterMatch) {
       latestChapter = `Chapter ${chapterMatch[1]}`;
+    } else if (chapterCount) {
+      latestChapter = `${chapterCount[1]} chapters`;
     }
     const dateMatch = rawChapters.match(/([A-Za-z]{3}\s+\d{1,2},\s+\d{4})/);
     if (dateMatch?.[1]) {
@@ -382,7 +421,7 @@ function formatSeriesDetails(details: ProviderSeriesDetails, provider: ProviderT
     serialization: details.serialization || 'Unknown',
     updatedOn: details.updatedOn || '',
     chapters,
-    providerMangaId: details.providerMangaId,
+    providerMangaId: typeof details.providerMangaId === 'number' ? details.providerMangaId : undefined,
     source: provider,
   };
 }
@@ -502,18 +541,21 @@ function setCachedProviderSearch(
 
 export const api = {
   // Home Page / Discovery
-  getPopularSeries: async (): Promise<Series[]> => {
+  getPopularSeries: async (options?: { signal?: AbortSignal }): Promise<Series[]> => {
     // Default to AniList for discovery
     try {
-      return await anilistApi.getTrending();
+      return await anilistApi.getTrending(1, options);
     } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
       console.warn("AniList failed, falling back to provider search", error);
       try {
         const res = await apiRequest<ProviderSearchResult>(
           `/api/manga/search?source=${encodeURIComponent(providerApiSource(Providers.AsuraScans))}&query=`,
+          { signal: options?.signal },
         );
         return res.results.map((item) => formatSeriesResult(item, Providers.AsuraScans));
       } catch (e) {
+        if (e instanceof Error && e.name === 'AbortError') throw e;
         console.warn('Provider fallback failed', e);
         return [];
       }
@@ -524,6 +566,7 @@ export const api = {
     query: string,
     provider: ProviderType = Providers.AsuraScans,
     page = 1,
+    options?: { signal?: AbortSignal },
   ): Promise<Series[]> => {
     const trimmed = query.trim();
     if (!trimmed) return [];
@@ -532,13 +575,16 @@ export const api = {
     if (cached) {
       return cached;
     }
-    const inFlight = providerSearchInFlight.get(cacheKey);
-    if (inFlight) {
-      return inFlight;
+    if (!options?.signal) {
+      const inFlight = providerSearchInFlight.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
     }
 
     const request = apiRequest<ProviderSearchResult>(
       `/api/manga/search?source=${encodeURIComponent(providerApiSource(provider))}&query=${encodeURIComponent(trimmed)}&page=${page}`,
+      { signal: options?.signal },
     )
       .then((res) => {
         const results = res.results.map((item) => formatSeriesResult(item, provider));
@@ -549,10 +595,14 @@ export const api = {
         return results;
       })
       .finally(() => {
-        providerSearchInFlight.delete(cacheKey);
+        if (!options?.signal) {
+          providerSearchInFlight.delete(cacheKey);
+        }
       });
 
-    providerSearchInFlight.set(cacheKey, request);
+    if (!options?.signal) {
+      providerSearchInFlight.set(cacheKey, request);
+    }
     return request;
   },
 
@@ -560,16 +610,20 @@ export const api = {
     query: string,
     provider: ProviderType = Providers.AsuraScans,
     page = 1,
+    options?: { signal?: AbortSignal },
   ): Promise<Series[]> => {
     const trimmed = query.trim();
     if (!trimmed) return [];
     const cacheKey = normalizeProviderSearchKey(provider, trimmed, page);
-    const inFlight = providerSearchInFlight.get(cacheKey);
-    if (inFlight) {
-      return inFlight;
+    if (!options?.signal) {
+      const inFlight = providerSearchInFlight.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
     }
     const request = apiRequest<ProviderSearchResult>(
       `/api/manga/search?source=${encodeURIComponent(providerApiSource(provider))}&query=${encodeURIComponent(trimmed)}&page=${page}&refresh=true`,
+      { signal: options?.signal },
     )
       .then((res) => {
         const results = res.results.map((item) => formatSeriesResult(item, provider));
@@ -580,9 +634,13 @@ export const api = {
         return results;
       })
       .finally(() => {
-        providerSearchInFlight.delete(cacheKey);
+        if (!options?.signal) {
+          providerSearchInFlight.delete(cacheKey);
+        }
       });
-    providerSearchInFlight.set(cacheKey, request);
+    if (!options?.signal) {
+      providerSearchInFlight.set(cacheKey, request);
+    }
     return request;
   },
 
@@ -592,6 +650,7 @@ export const api = {
     query: string,
     provider: ProviderType = Providers.AsuraScans,
     page = 1,
+    options?: { signal?: AbortSignal },
   ): Promise<ProviderSearchMeta> => {
     const trimmed = query.trim();
     if (!trimmed) return { results: [], hasNextPage: false, currentPage: page };
@@ -600,13 +659,16 @@ export const api = {
     if (cached) {
       return cached;
     }
-    const inFlight = providerSearchMetaInFlight.get(cacheKey);
-    if (inFlight) {
-      return inFlight;
+    if (!options?.signal) {
+      const inFlight = providerSearchMetaInFlight.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
     }
 
     const request = apiRequest<ProviderSearchResult>(
       `/api/manga/search?source=${encodeURIComponent(providerApiSource(provider))}&query=${encodeURIComponent(trimmed)}&page=${page}`,
+      { signal: options?.signal },
     )
       .then((res) => {
         const results = res.results.map((item) => formatSeriesResult(item, provider));
@@ -622,31 +684,15 @@ export const api = {
         return payload;
       })
       .finally(() => {
-        providerSearchMetaInFlight.delete(cacheKey);
+        if (!options?.signal) {
+          providerSearchMetaInFlight.delete(cacheKey);
+        }
       });
 
-    providerSearchMetaInFlight.set(cacheKey, request);
-    return request;
-  },
-
-  prefetchProviderSearch: (queries: string[], provider: ProviderType = Providers.AsuraScans) => {
-    if (typeof window === 'undefined') return;
-    const unique: string[] = [];
-    const seen = new Set<string>();
-    for (const term of queries) {
-      const cleaned = term.trim();
-      if (!cleaned) continue;
-      const key = cleaned.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      unique.push(cleaned);
+    if (!options?.signal) {
+      providerSearchMetaInFlight.set(cacheKey, request);
     }
-
-    unique.slice(0, 4).forEach((term, index) => {
-      window.setTimeout(() => {
-        api.searchProviderSeries(term, provider).catch(() => {});
-      }, 250 + index * 350);
-    });
+    return request;
   },
 
   searchSeries: async (
@@ -654,11 +700,13 @@ export const api = {
     source: Source = 'AniList',
     filters: SearchFilters = {},
     page = 1,
+    options?: { signal?: AbortSignal },
   ): Promise<Series[]> => {
     if (source === 'AniList') {
       try {
-        return await anilistApi.search(query, page, filters);
+        return await anilistApi.search(query, page, filters, options);
       } catch (e) {
+        if (e instanceof Error && e.name === 'AbortError') throw e;
         console.warn("AniList search failed", e);
         return [];
       }
@@ -666,8 +714,9 @@ export const api = {
       try {
         if (!query.trim()) return [];
         if (!isProviderSource(source)) return [];
-        return await api.searchProviderSeries(query, source, page);
+        return await api.searchProviderSeries(query, source, page, options);
       } catch (e) {
+        if (e instanceof Error && e.name === 'AbortError') throw e;
         console.warn('Provider search failed', e);
         return [];
       }
@@ -677,16 +726,13 @@ export const api = {
   getSeriesDetails: async (
     id: string,
     source: Source = 'AniList',
-    options?: { refresh?: boolean },
+    options?: { refresh?: boolean; signal?: AbortSignal },
   ): Promise<SeriesDetails> => {
-    // If ID is numeric, it's likely AniList. If it contains slashes or is complex string, it's scraper.
-    // However, we passed the source explicitly to be safe.
-    
     // Auto-detect based on ID format if source is ambiguous or mixed
     const isAniListId = /^\d+$/.test(id);
 
     if (source === 'AniList' && isAniListId) {
-      return await anilistApi.getDetails(parseInt(id));
+      return await anilistApi.getDetails(parseInt(id, 10), { signal: options?.signal });
     }
 
     const provider = isProviderSource(source) ? source : Providers.AsuraScans;
@@ -699,32 +745,57 @@ export const api = {
       providerDetailsCache.delete(cacheKey);
     }
 
-    const details = await apiRequest<ProviderSeriesDetails>(
+    if (!options?.signal && !options?.refresh) {
+      const inFlight = providerDetailsInFlight.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
+    }
+
+    const timeoutMs = provider === Providers.MangaFire ? 90_000 : 60_000;
+    const request = apiRequest<ProviderSeriesDetails>(
       `/api/manga/provider?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}${
         options?.refresh ? '&refresh=true' : ''
       }`,
-    );
-    const formatted = formatSeriesDetails(details, provider);
-    if (formatted.chapters.length > 0) {
-      providerDetailsCache.set(cacheKey, formatted);
-      persistCacheToSession(PROVIDER_CACHE_KEY, providerDetailsCache);
-    } else {
-      providerDetailsCache.delete(cacheKey);
-      persistCacheToSession(PROVIDER_CACHE_KEY, providerDetailsCache);
+      { signal: options?.signal, timeoutMs },
+    )
+      .then((details) => {
+        const formatted = formatSeriesDetails(details, provider);
+        if (formatted.chapters.length > 0) {
+          providerDetailsCache.set(cacheKey, formatted);
+          persistCacheToSession(PROVIDER_CACHE_KEY, providerDetailsCache);
+        } else {
+          providerDetailsCache.delete(cacheKey);
+          persistCacheToSession(PROVIDER_CACHE_KEY, providerDetailsCache);
+        }
+        return formatted;
+      })
+      .finally(() => {
+        if (!options?.signal && !options?.refresh) {
+          providerDetailsInFlight.delete(cacheKey);
+        }
+      });
+
+    if (!options?.signal && !options?.refresh) {
+      providerDetailsInFlight.set(cacheKey, request);
     }
-    return formatted;
+    return request;
   },
 
   getChapterImages: async (
     chapterId: string,
     provider: ProviderType = Providers.AsuraScans,
-    options?: { refresh?: boolean },
+    options?: { refresh?: boolean; signal?: AbortSignal },
   ): Promise<ChapterPage[]> => {
     // Chapters always come from the scraper
     const pages = await apiRequest<Array<{ page: number; img: string; headerForImage?: string }>>(
       `/api/chapters/${encodeURIComponent(chapterId)}?provider=${encodeURIComponent(provider)}${
         options?.refresh ? '&refresh=true' : ''
       }`,
+      {
+        signal: options?.signal,
+        ...(provider === Providers.MangaFire ? { timeoutMs: 60_000 } : {}),
+      },
     );
     return pages.map((page) => {
       const referer =
@@ -736,8 +807,11 @@ export const api = {
     });
   },
 
-  getScraperHealth: async (): Promise<ScraperLogHealth> => {
-    return apiRequest<ScraperLogHealth>('/api/scraper/health', { skipAuth: true });
+  getScraperHealth: async (options?: { signal?: AbortSignal }): Promise<ScraperLogHealth> => {
+    return apiRequest<ScraperLogHealth>('/api/scraper/health', {
+      skipAuth: true,
+      signal: options?.signal,
+    });
   },
 
   getScraperEvents: async (limit = 50): Promise<ScraperLogEvent[]> => {
@@ -801,8 +875,11 @@ export const api = {
     return apiRequest<ScraperLogBundle>('/api/scraper/logging/export', { skipAuth: true });
   },
 
-  getScraperQueueSnapshot: async (): Promise<ScraperQueueSnapshot> => {
-    return apiRequest<ScraperQueueSnapshot>('/api/scraper/limits', { skipAuth: true });
+  getScraperQueueSnapshot: async (options?: { signal?: AbortSignal }): Promise<ScraperQueueSnapshot> => {
+    return apiRequest<ScraperQueueSnapshot>('/api/scraper/limits', {
+      skipAuth: true,
+      signal: options?.signal,
+    });
   },
 
   setScraperQueueLimits: async (payload: Partial<ScraperQueueLimits>): Promise<ScraperQueueSnapshot> => {
@@ -832,30 +909,40 @@ export const api = {
     return response;
   },
 
-  getProviderMappings: async (anilistId: string): Promise<ProviderMapping[]> => {
-    return apiRequest<ProviderMapping[]>(`/api/manga/${anilistId}/providers`);
+  getProviderMappings: async (
+    anilistId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<ProviderMapping[]> => {
+    return apiRequest<ProviderMapping[]>(`/api/manga/${anilistId}/providers`, {
+      signal: options?.signal,
+    });
   },
 
   getProviderMappingByProviderId: async (
     providerId: string,
     provider: ProviderType = Providers.AsuraScans,
+    options?: { signal?: AbortSignal },
   ): Promise<ProviderMapping> => {
     return apiRequest<ProviderMapping>(
       `/api/manga/provider/mapping?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(providerId)}`,
+      { signal: options?.signal },
     );
   },
 
   getMappedProviderDetails: async (
     anilistId: string,
     provider: ProviderType = Providers.AsuraScans,
+    options?: { signal?: AbortSignal },
   ): Promise<SeriesDetails> => {
     const cacheKey = `${provider}:${anilistId}`;
     const cached = mappedProviderCache.get(cacheKey);
     if (cached) {
       return cached;
     }
+    const timeoutMs = provider === Providers.MangaFire ? 90_000 : 60_000;
     const details = await apiRequest<ProviderSeriesDetails>(
       `/api/manga/${anilistId}/chapters?provider=${encodeURIComponent(provider)}`,
+      { signal: options?.signal, timeoutMs },
     );
     const formatted = formatSeriesDetails(details, provider);
     if (formatted.chapters.length > 0) {
@@ -879,6 +966,7 @@ export const api = {
     },
     providerMangaId?: number,
     provider: ProviderType = Providers.AsuraScans,
+    options?: { signal?: AbortSignal },
   ) => {
     const payload: Record<string, unknown> = {
       provider,
@@ -898,29 +986,34 @@ export const api = {
     const response = await apiRequest(`/api/manga/${anilistId}/map`, {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal: options?.signal,
     });
     mappedProviderCache.delete(`${provider}:${anilistId}`);
     persistCacheToSession(MAPPED_CACHE_KEY, mappedProviderCache);
     return response;
   },
 
-  queueDownload: async (payload: {
-    provider?: ProviderType;
-    providerSeriesId: string;
-    chapterId?: string;
-    chapterUrl?: string;
-    chapterNumber: string;
-    chapterTitle?: string;
-    seriesTitle?: string;
-    seriesImage?: string;
-    seriesStatus?: string;
-    seriesRating?: string;
-    seriesChapters?: string;
-    force?: boolean;
-    seriesBudgetMb?: number;
-  }): Promise<DownloadJob> => {
+  queueDownload: async (
+    payload: {
+      provider?: ProviderType;
+      providerSeriesId: string;
+      chapterId?: string;
+      chapterUrl?: string;
+      chapterNumber: string;
+      chapterTitle?: string;
+      seriesTitle?: string;
+      seriesImage?: string;
+      seriesStatus?: string;
+      seriesRating?: string;
+      seriesChapters?: string;
+      force?: boolean;
+      seriesBudgetMb?: number;
+    },
+    options?: { signal?: AbortSignal },
+  ): Promise<DownloadJob> => {
     return apiRequest<DownloadJob>('/api/downloads', {
       method: 'POST',
+      signal: options?.signal,
       body: JSON.stringify({
         provider: payload.provider ?? Providers.AsuraScans,
         ...payload,
@@ -928,34 +1021,142 @@ export const api = {
     });
   },
 
-  listDownloads: async (): Promise<DownloadJob[]> => {
-    const response = await apiRequest<{ jobs: DownloadJob[] }>('/api/downloads');
-    return response.jobs;
+  listDownloads: async (options?: { signal?: AbortSignal }): Promise<DownloadJob[]> => {
+    const response = await apiRequest<{ jobs?: DownloadJob[] }>('/api/downloads', {
+      signal: options?.signal,
+    });
+    return Array.isArray(response?.jobs) ? response.jobs : [];
   },
 
-  getDownloadStatus: async (id: string): Promise<DownloadJob> => {
-    return apiRequest<DownloadJob>(`/api/downloads/${id}`);
-  },
-
-  cancelDownload: async (id: string): Promise<DownloadJob> => {
+  getDownloadStatus: async (
+    id: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<DownloadJob> => {
     return apiRequest<DownloadJob>(`/api/downloads/${id}`, {
-      method: 'DELETE',
+      signal: options?.signal,
     });
   },
 
-  listOfflineLibrary: async (): Promise<DownloadedSeries[]> => {
-    return apiRequest<DownloadedSeries[]>('/api/downloads/library');
+  cancelDownload: async (
+    id: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<DownloadJob> => {
+    return apiRequest<DownloadJob>(`/api/downloads/${id}`, {
+      method: 'DELETE',
+      signal: options?.signal,
+    });
   },
 
-  listDownloadedChapters: async (providerMangaId: number): Promise<DownloadedChapter[]> => {
-    return apiRequest<DownloadedChapter[]>(`/api/downloads/series/${providerMangaId}`);
+  listOfflineLibrary: async (options?: { signal?: AbortSignal }): Promise<DownloadedSeries[]> => {
+    const response = await apiRequest<{ items?: RawDownloadedSeries[] } | RawDownloadedSeries[]>(
+      '/api/downloads/library',
+      { signal: options?.signal },
+    );
+    const items = Array.isArray(response) ? response : (response.items ?? []);
+    return items.map((item) => ({
+      providerMangaId: item.providerMangaId,
+      provider: item.provider,
+      providerSeriesId: item.providerSeriesId,
+      title: item.title,
+      image: resolveOfflineSeriesImage(item),
+      anilistId: item.anilistId ?? null,
+      chapterCount: item.chapterCount ?? item.chaptersDownloaded ?? 0,
+      totalSizeBytes: item.totalSizeBytes ?? item.totalSize ?? 0,
+      latestDownloadedAt: item.latestDownloadedAt ?? item.lastDownloaded ?? null,
+      hasCover: Boolean(item.hasCover),
+    }));
   },
 
-  getDownloadFileUrl: (downloadId: number): string => {
-    const token = getStoredToken();
+  getDownloadedSeries: async (
+    providerMangaId: number,
+    options?: { signal?: AbortSignal },
+  ): Promise<DownloadedSeriesDetails> => {
+    const response = await apiRequest<RawDownloadedSeriesDetails>(
+      `/api/downloads/series/${providerMangaId}`,
+      { signal: options?.signal },
+    );
+    return {
+      providerMangaId: response.providerMangaId,
+      provider: response.provider,
+      providerSeriesId: response.providerSeriesId,
+      title: response.title,
+      image: resolveOfflineSeriesImage(response),
+      hasCover: Boolean(response.hasCover),
+      chapters: response.chapters ?? [],
+    };
+  },
+
+  listDownloadedChapters: async (
+    providerMangaId: number,
+    options?: { signal?: AbortSignal },
+  ): Promise<DownloadedChapter[]> => {
+    const response = await apiRequest<{ chapters?: DownloadedChapter[] } | DownloadedChapter[]>(
+      `/api/downloads/series/${providerMangaId}`,
+      { signal: options?.signal },
+    );
+    return Array.isArray(response) ? response : (response.chapters ?? []);
+  },
+
+  deleteDownloadedChapter: async (
+    id: number,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ deleted: boolean }> => {
+    return apiRequest<{ deleted: boolean }>(`/api/downloads/chapters/${id}`, {
+      method: 'DELETE',
+      signal: options?.signal,
+    });
+  },
+
+  deleteDownloadedSeries: async (
+    providerMangaId: number,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ deleted: boolean }> => {
+    return apiRequest<{ deleted: boolean }>(`/api/downloads/series/${providerMangaId}`, {
+      method: 'DELETE',
+      signal: options?.signal,
+    });
+  },
+
+  createDownloadTicket: async (
+    downloadId: number,
+    options?: { signal?: AbortSignal },
+  ): Promise<DownloadTicket> => {
+    return apiRequest<DownloadTicket>(`/api/downloads/${downloadId}/ticket`, {
+      method: 'POST',
+      signal: options?.signal,
+    });
+  },
+
+  getDownloadedChapterPages: async (
+    downloadId: number,
+    options?: { signal?: AbortSignal },
+  ): Promise<DownloadedChapterPages> => {
+    const response = await apiRequest<DownloadedChapterPages>(
+      `/api/downloads/${downloadId}/pages`,
+      { signal: options?.signal },
+    );
+    return {
+      ...response,
+      pages: (response.pages ?? []).map((page) => ({
+        pageNumber: page.pageNumber,
+        url: resolveApiRelativeUrl(page.url),
+      })),
+    };
+  },
+
+  getOfflineCoverUrl: (providerMangaId: number): string => {
+    return `${getApiUrl()}/api/downloads/series/${providerMangaId}/cover`;
+  },
+
+  buildDownloadFileUrl: (
+    downloadId: number,
+    ticket: string,
+    options?: { download?: boolean },
+  ): string => {
     const url = new URL(`${getApiUrl()}/api/downloads/${downloadId}/file`);
-    if (token) {
-      url.searchParams.set('token', token);
+    url.searchParams.set('ticket', ticket);
+    if (options?.download ?? true) {
+      url.searchParams.set('download', '1');
     }
     return url.toString();
   },

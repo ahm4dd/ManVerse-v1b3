@@ -7,7 +7,7 @@ interface Activity {
   createdAt: number;
   media?: {
     id: number;
-    title?: { userPreferred: string };
+    title?: { userPreferred?: string };
     coverImage?: { medium?: string };
   } | null;
 }
@@ -36,22 +36,24 @@ const ActivityFeed: React.FC<{ activities: Activity[] }> = ({ activities }) => {
              <img 
                src={act.media.coverImage.medium} 
                alt="cover" 
-               className="w-12 h-16 object-cover rounded shadow-md group-hover:scale-105 transition-transform" 
+               loading="lazy"
+               decoding="async"
+               className="book h-16 w-11 object-cover" 
              />
            ) : (
-             <div className="w-12 h-16 rounded bg-surfaceHighlight border border-white/10 flex items-center justify-center text-xs text-gray-500">
+             <div className="book w-11 h-16 flex items-center justify-center text-xs text-gray-500">
                N/A
              </div>
            )}
            <div className="flex-1 py-1">
               <div className="text-sm text-gray-300 leading-snug">
                 {act.status === 'watched episode' || act.status === 'read chapter' ? (
-                   <>Read chapter <span className="text-primary font-bold">{act.progress}</span> of</>
+                   <>Read chapter <span className="font-semibold text-white">{act.progress}</span> of</>
                 ) : (
                    <span className="capitalize">{act.status}</span>
                 )}
                 {' '}
-                <span className="text-primary font-bold hover:underline cursor-pointer">
+                <span className="font-semibold text-white">
                   {act.media?.title?.userPreferred || 'Unknown title'}
                 </span>
               </div>

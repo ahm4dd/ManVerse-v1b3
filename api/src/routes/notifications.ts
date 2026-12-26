@@ -1,9 +1,10 @@
 import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
-import type { HonoEnv } from '../types/api.ts';
-import { jsonSuccess } from '../utils/response.ts';
+import { requireAdminOrInternalToken } from '../middleware/auth.ts';
 import { openApiHook } from '../openapi/hook.ts';
 import { createApiSuccessSchema } from '../openapi/schemas.ts';
 import { NotifierService } from '../services/notifier-service.ts';
+import type { HonoEnv } from '../types/api.ts';
+import { jsonSuccess } from '../utils/response.ts';
 
 const notifications = new OpenAPIHono<HonoEnv>({ defaultHook: openApiHook });
 const notifier = new NotifierService();
@@ -23,6 +24,7 @@ const checkRoute = createRoute({
   method: 'get',
   path: '/chapters',
   tags: ['notifications'],
+  middleware: [requireAdminOrInternalToken],
   responses: {
     200: {
       description: 'Latest chapter updates for reading entries',
@@ -36,7 +38,8 @@ const checkRoute = createRoute({
 });
 
 notifications.openapi(checkRoute, async (c) => {
-  const updates = await notifier.checkReadingUpdates();
+  // Not tied to the request: what a check finds is recorded, so it must run to the end.
+  const updates = await notifier.checkReadingUpdates('CURRENT');
   return jsonSuccess(c, updates);
 });
 

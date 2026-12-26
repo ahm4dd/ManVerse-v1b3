@@ -165,7 +165,7 @@ export const GET_MANGA_DETAILS = gql`
         id
         status
         progress
-        score
+        score(format: POINT_100)
         startedAt {
           year
           month
@@ -236,7 +236,7 @@ export const GET_USER_MANGA_LIST = gql`
           id
           mediaId
           status
-          score
+          score(format: POINT_100)
           progress
           progressVolumes
           repeat
@@ -337,6 +337,38 @@ export const GET_USER_STATS = gql`
             country
             count
           }
+          scores(sort: MEAN_SCORE) {
+            score
+            count
+            chaptersRead
+          }
+          releaseYears {
+            releaseYear
+            count
+            meanScore
+          }
+          tags(limit: 20, sort: COUNT_DESC) {
+            tag {
+              name
+            }
+            count
+            meanScore
+            chaptersRead
+          }
+          staff(limit: 12, sort: COUNT_DESC) {
+            staff {
+              id
+              name {
+                full
+              }
+              image {
+                medium
+              }
+            }
+            count
+            meanScore
+            chaptersRead
+          }
         }
       }
     }
@@ -345,7 +377,7 @@ export const GET_USER_STATS = gql`
 
 export const GET_USER_ACTIVITY = gql`
   query GetUserActivity($userId: Int!) {
-    Page(perPage: 10) {
+    Page(perPage: 50) {
       activities(userId: $userId, type: MEDIA_LIST, sort: ID_DESC) {
         ... on ListActivity {
           id

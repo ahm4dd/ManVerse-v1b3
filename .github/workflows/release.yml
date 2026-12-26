@@ -1,4 +1,4 @@
-name: Release Desktop
+name: Release
 
 on:
   push:
@@ -6,60 +6,304 @@ on:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
+  verify:
+    name: Verify Workspace & Rust Shell
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Run workspace tests
+        run: pnpm test
+
+      - name: Run tooling tests
+        run: node --test scripts/build-sidecar.test.ts scripts/bump-packaging.test.ts
+
+      - name: Build frontend
+        run: pnpm build:app
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libdbus-1-dev \
+            pkg-config \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Create stub sidecar binary
+        run: |
+          mkdir -p src-tauri/binaries
+          : > src-tauri/binaries/manverse-api-x86_64-unknown-linux-gnu
+          chmod +x src-tauri/binaries/manverse-api-x86_64-unknown-linux-gnu
+
+      - name: Run cargo test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
   build:
+    name: Build (${{ matrix.artifact }})
+    needs: verify
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
-    env:
-      BUN_BUNDLE_VERSION: '1.3.5'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: windows-x64
+            cross: false
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            artifact: linux-x64
+            cross: false
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: macos-arm64
+            cross: false
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact: macos-x64
+            cross: true
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Bun
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Setup Bun (sidecar compiler)
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.3.5'
+          bun-version: '1.2.15'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libdbus-1-dev \
+            pkg-config \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            rpm \
+            patchelf
 
       - name: Install dependencies
-        run: bun install
+        run: pnpm install --frozen-lockfile
 
-      - name: Bundle Bun runtime
-        run: bun ./scripts/bundle-bun.ts
+      - name: Compile baseline sidecar
+        shell: bash
+        run: |
+          args=(--target=${{ matrix.target }})
+          if [[ "${{ matrix.cross }}" == "true" ]]; then
+            args+=(--skip-smoke)
+          fi
+          node ./scripts/build-sidecar.ts "${args[@]}"
 
-      - name: Build desktop app
-        run: bun run --cwd desktop build
+      - name: Configure updater signing (when secrets are available)
+        id: updater
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-          CI: 'true'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+        run: |
+          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY}" && -n "${TAURI_SIGNING_PUBLIC_KEY}" ]]; then
+            node -e '
+              const fs = require("node:fs");
+              fs.writeFileSync(
+                "src-tauri/tauri.updater.json",
+                JSON.stringify({
+                  bundle: { createUpdaterArtifacts: true },
+                  plugins: { updater: { pubkey: process.env.TAURI_SIGNING_PUBLIC_KEY } }
+                }, null, 2) + "\n"
+              );
+            '
+            echo "extra_args=--target ${{ matrix.target }} --config src-tauri/tauri.updater.json" >> "$GITHUB_OUTPUT"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Updater signing secrets not configured; building without updater artifacts."
+            echo "extra_args=--target ${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Upload Linux artifacts to GitHub Release
-        if: runner.os == 'Linux'
+      - name: Build Tauri bundles and upload to GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: .
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', '0.0.0-manual') }}
+          releaseName: ManVerse ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Manual Build' }}
+          releaseBody: See the assets below to download and install this version.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: ${{ steps.updater.outputs.enabled == 'true' }}
+          args: ${{ steps.updater.outputs.extra_args }}
+
+      - name: Collect built bundles
+        shell: bash
+        run: |
+          mkdir -p dist-upload
+          bundle_root="src-tauri/target/${{ matrix.target }}/release/bundle"
+          if [[ -d "$bundle_root" ]]; then
+            find "$bundle_root" -type f \( \
+              -name '*.deb' -o \
+              -name '*.rpm' -o \
+              -name '*.AppImage' -o \
+              -name '*.exe' -o \
+              -name '*.msi' -o \
+              -name '*.dmg' \
+            \) -exec cp -f {} dist-upload/ \;
+          fi
+          ls -la dist-upload
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.artifact }}
+          path: dist-upload/
+          if-no-files-found: error
+
+  publish-repos:
+    name: Publish Checksums & Linux Package Repos
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all release bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          path: all-bundles
+          merge-multiple: false
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          mkdir -p dist-all dist-linux dist-windows
+          find all-bundles -type f -exec cp -f {} dist-all/ \;
+          if [[ -d all-bundles/bundle-linux-x64 ]]; then
+            cp -f all-bundles/bundle-linux-x64/* dist-linux/
+          fi
+          if [[ -d all-bundles/bundle-windows-x64 ]]; then
+            cp -f all-bundles/bundle-windows-x64/* dist-windows/
+          fi
+          (cd dist-all && sha256sum * | sort -k2) > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attach SHA256SUMS.txt to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          files: |
-            desktop/dist/*.AppImage
-            desktop/dist/*.deb
-            desktop/dist/*.rpm
-            desktop/dist/*.yml
-          fail_on_unmatched_files: false
+          files: SHA256SUMS.txt
 
-      - name: Upload Windows artifacts to GitHub Release
-        if: runner.os == 'Windows'
-        uses: softprops/action-gh-release@v2
+      - name: Install repo tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils createrepo-c gnupg
+
+      - name: Import signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.MANVERSE_GPG_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${GPG_PRIVATE_KEY:-}" ]]; then
+            echo "No GPG key provided; skipping import."
+            exit 0
+          fi
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+
+      - name: Build APT & DNF repositories
+        env:
+          OUT_DIR: repo
+          DIST_DIR: dist-linux
+          REPO_BASE_URL: https://ahm4dd.github.io/ManVerse-v1b3
+          GPG_KEY_ID: ${{ secrets.MANVERSE_GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.MANVERSE_GPG_PASSPHRASE }}
+        run: |
+          if [[ -z "${GPG_KEY_ID:-}" ]]; then
+            export ALLOW_UNSIGNED=1
+          fi
+          ./scripts/publish-linux-repos.sh
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          files: |
-            desktop/dist/*.exe
-            desktop/dist/*.msi
-            desktop/dist/*.yml
-            desktop/dist/*.blockmap
-          fail_on_unmatched_files: false
+          path: repo
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

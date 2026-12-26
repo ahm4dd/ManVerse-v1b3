@@ -2,7 +2,7 @@ import { z } from 'zod';
 /**
  * Base schema for searched manhwa results
  *
- * Using .passthrough() allows each scraper to add their own specific fields
+ * Using .loose() allows each scraper to add their own specific fields
  * while maintaining the required base structure. This makes the scraper system
  * more flexible and allows scrapers like AsuraScans to include extra metadata
  * (status, chapters, rating, etc.) without type conflicts.
@@ -89,6 +89,14 @@ export interface DownloadOptions {
   concurrency?: number;
   /** Custom HTTP headers to include in requests */
   headers?: Record<string, string>;
+  /** Replaces the built-in HTTP request, e.g. for image hosts that need a browser */
+  fetchImage?: (url: string, init: { referer?: string; signal: AbortSignal }) => Promise<Uint8Array>;
+  /** Optional cancellation signal */
+  signal?: AbortSignal;
+  /** Per-image request timeout in milliseconds (default: 30000) */
+  timeoutMs?: number;
+  /** Number of retry attempts per image on transient errors (default: 3) */
+  retries?: number;
   /** Callback for tracking download progress */
   onProgress?: (progress: DownloadProgress) => void;
 }

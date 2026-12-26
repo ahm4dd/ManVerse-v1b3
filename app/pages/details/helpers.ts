@@ -25,7 +25,9 @@ export const detectProviderFromSeriesId = (seriesId: string): ProviderType | nul
   if (lower.includes('toonily.com')) return Providers.Toonily;
   if (lower.includes('mangagg.com') || lower.includes('mangagg.me')) return Providers.MangaGG;
   if (lower.includes('mangafire.to')) return Providers.MangaFire;
-  if (lower.includes('asuracomic.net')) return Providers.AsuraScans;
+  if (lower.includes('asurascans.com') || lower.includes('asuracomic.net')) {
+    return Providers.AsuraScans;
+  }
   return null;
 };
 

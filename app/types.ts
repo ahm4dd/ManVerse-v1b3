@@ -76,6 +76,88 @@ export interface ChapterPage {
   src: string;
 }
 
+export type DownloadJobStatus = 'queued' | 'downloading' | 'completed' | 'failed' | 'canceled';
+
+export interface DownloadJob {
+  id: string;
+  provider: string;
+  providerSeriesId: string;
+  providerMangaId?: number;
+  chapterId?: string;
+  chapterUrl?: string;
+  chapterNumber: string;
+  chapterTitle?: string;
+  seriesTitle?: string;
+  seriesImage?: string;
+  status: DownloadJobStatus;
+  progress?: {
+    total: number;
+    current: number;
+    currentFile?: string;
+  };
+  attempts: number;
+  maxAttempts: number;
+  error?: string;
+  filePath?: string;
+  fileSize?: number;
+  downloadId?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DownloadedSeries {
+  providerMangaId: number;
+  provider: string;
+  providerSeriesId: string;
+  title: string;
+  image: string | null;
+  anilistId?: number | string | null;
+  chapterCount: number;
+  totalSizeBytes: number;
+  latestDownloadedAt: number | null;
+  hasCover?: boolean;
+}
+
+export interface DownloadedChapter {
+  id: number;
+  providerMangaId: number;
+  chapterNumber: string;
+  chapterTitle?: string | null;
+  fileName?: string;
+  relativePath?: string;
+  fileSizeBytes?: number | null;
+  totalPages?: number;
+  downloadedAt: number;
+  hasLocalPages?: boolean;
+  filePath?: string;
+  fileSize?: number | null;
+}
+
+export interface DownloadedSeriesDetails {
+  providerMangaId: number;
+  provider: string;
+  providerSeriesId: string;
+  title: string;
+  image: string | null;
+  hasCover?: boolean;
+  chapters: DownloadedChapter[];
+}
+
+export interface DownloadTicket {
+  ticket: string;
+  expiresAt: number;
+}
+
+export interface DownloadedChapterPages {
+  downloadId: number;
+  chapterNumber: string;
+  chapterTitle?: string | null;
+  pages: Array<{
+    pageNumber: number;
+    url: string;
+  }>;
+}
+
 export type ScraperOperation = 'search' | 'details' | 'chapters' | 'chapter' | 'image';
 
 export interface ScraperLogEvent {

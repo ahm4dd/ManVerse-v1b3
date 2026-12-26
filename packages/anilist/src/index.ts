@@ -6,7 +6,7 @@
  *
  * @example
  * ```typescript
- * import { AniListClient } from '@manverse/anilist'.js'
+ * import { AniListClient } from '@manverse/anilist'
  *
  * // Guest mode (search only)
  * const client = AniListClient.create()
@@ -22,7 +22,7 @@
  * ```
  */
 
-export { AniListClient, type IAniListClient } from './client.js';
-export { AniListAuth, type AuthOptions } from './auth.js';
-export * from './types.js';
-export { anilistConfig } from './config/anilist.config.js';
+export { AniListClient, type IAniListClient } from './client.ts';
+export { AniListAuth, type AuthOptions } from './auth.ts';
+export * from './types.ts';
+export { anilistConfig } from './config/anilist.config.ts';

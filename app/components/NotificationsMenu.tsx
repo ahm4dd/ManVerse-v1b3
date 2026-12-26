@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { anilistApi } from '../lib/anilist';
 import { Notification } from '../types';
 import { desktopApi, type NotifierEvent } from '../lib/desktop';
@@ -27,29 +27,6 @@ const NotificationsMenu: React.FC<NotificationsMenuProps> = ({ onClose, user }) 
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [systemNotifications, setSystemNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(false);
-
-  // Mock App Notifications
-  const appNotifications = useMemo<Notification[]>(
-    () => [
-      {
-        id: 999,
-        type: 'APP_UPDATE',
-        title: 'New Feature: Library',
-        message: 'You can now view your entire AniList library in a dedicated dashboard.',
-        time: '2 hours ago',
-        read: false,
-      },
-      {
-        id: 998,
-        type: 'APP_UPDATE',
-        title: 'Welcome to ManVerse',
-        message: 'Experience the new immersive reading mode.',
-        time: '1 day ago',
-        read: true,
-      },
-    ],
-    [],
-  );
 
   const formatTimeAgo = (timestamp?: number, fallback?: string) => {
     if (!timestamp) return fallback || '';
@@ -86,7 +63,7 @@ const NotificationsMenu: React.FC<NotificationsMenuProps> = ({ onClose, user }) 
       if (user) {
         const data = (await anilistApi.getNotifications()) as AniListNotificationItem[];
         // Transform AniList notifications to our simple type
-        const mapped = data.map((n) => ({
+        const mapped: Notification[] = data.map((n) => ({
           id: n.id,
           type: 'ANILIST_ACTIVITY',
           title: n.type === 'FOLLOWING' ? 'New Follower' : 'Activity',
@@ -103,26 +80,15 @@ const NotificationsMenu: React.FC<NotificationsMenuProps> = ({ onClose, user }) 
   }, [user]);
 
   useEffect(() => {
-    if (!desktopApi.isAvailable) {
-      setSystemNotifications(appNotifications);
-      return;
-    }
-    let unsubscribe = () => {};
+    if (!desktopApi.isAvailable) return;
     desktopApi
       .getNotifierEvents()
-      .then((events) => {
-        setSystemNotifications([...mapNotifierEvents(events), ...appNotifications]);
-      })
-      .catch(() => {
-        setSystemNotifications(appNotifications);
-      });
-    unsubscribe = desktopApi.onNotifierEvents((events) => {
-      setSystemNotifications([...mapNotifierEvents(events), ...appNotifications]);
+      .then((events) => setSystemNotifications(mapNotifierEvents(events)))
+      .catch(() => setSystemNotifications([]));
+    return desktopApi.onNotifierEvents((events) => {
+      setSystemNotifications(mapNotifierEvents(events));
     });
-    return () => {
-      unsubscribe();
-    };
-  }, [appNotifications]);
+  }, []);
 
   const displayList = activeTab === 'app' ? systemNotifications : notifications;
 
@@ -145,7 +111,7 @@ const NotificationsMenu: React.FC<NotificationsMenuProps> = ({ onClose, user }) 
         aria-label="Notifications"
         tabIndex={-1}
         onKeyDown={handlePanelKeyDown}
-        className="absolute right-0 mt-3 w-80 md:w-96 bg-surface border border-white/10 rounded-2xl shadow-2xl z-20 overflow-hidden ring-1 ring-black/50 animate-fade-in flex flex-col max-h-[500px]"
+        className="glass-popover absolute right-0 z-20 mt-3 flex w-80 md:w-96 max-w-[calc(100vw-1.5rem)] max-h-[500px] flex-col overflow-hidden"
       >
         
         {/* Header Tabs */}
@@ -174,10 +140,10 @@ const NotificationsMenu: React.FC<NotificationsMenuProps> = ({ onClose, user }) 
                  {/* Icon/Image */}
                  <div className="flex-shrink-0 mt-1">
                    {item.image ? (
-                     <img src={item.image} className="w-8 h-8 rounded-full border border-white/10" alt="avatar" />
+                     <img src={item.image} loading="lazy" decoding="async" className="w-8 h-8 rounded-full border border-white/10" alt="avatar" />
                    ) : (
-                     <div className={`w-8 h-8 rounded-full flex items-center justify-center ${item.type === 'APP_UPDATE' ? 'bg-primary/20 text-primary' : 'bg-gray-700'}`}>
-                        {item.type === 'APP_UPDATE' ? '⚡' : '🔔'}
+                     <div className="w-8 h-8 rounded-full flex items-center justify-center bg-gray-700">
+                        🔔
                      </div>
                    )}
                  </div>
@@ -207,12 +173,12 @@ const NotificationsMenu: React.FC<NotificationsMenuProps> = ({ onClose, user }) 
                 desktopApi
                   .markAllNotifierRead()
                   .then((events) => {
-                    setSystemNotifications([...mapNotifierEvents(events), ...appNotifications]);
+                    setSystemNotifications(mapNotifierEvents(events));
                   })
                   .catch(() => {});
               }
             }}
-            className="text-[10px] text-gray-400 hover:text-white uppercase tracking-wider font-bold"
+            className="text-[10px] text-gray-400 hover:text-white  font-bold"
           >
             Mark all as read
           </button>

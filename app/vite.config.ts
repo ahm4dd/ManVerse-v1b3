@@ -8,6 +8,7 @@ export default defineConfig(({ mode }) => {
       ? env.VITE_ALLOWED_HOSTS.split(',').map((host) => host.trim()).filter(Boolean)
       : undefined;
     return {
+      base: './',
       server: {
         port: 3000,
         host: '0.0.0.0',
@@ -23,9 +24,6 @@ export default defineConfig(({ mode }) => {
               }
               if (id.includes('framer-motion')) {
                 return 'vendor-motion';
-              }
-              if (id.includes('/gsap/') || id.includes('@gsap/react')) {
-                return 'vendor-gsap';
               }
               if (id.includes('/@radix-ui/')) {
                 return 'vendor-ui';

@@ -1,23 +1,25 @@
 import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
-import type { HonoEnv } from '../types/api.ts';
-import { jsonSuccess } from '../utils/response.ts';
+import { requireAdminOrInternalToken } from '../middleware/auth.ts';
 import { openApiHook } from '../openapi/hook.ts';
+import { createApiSuccessSchema } from '../openapi/schemas.ts';
 import {
   scraperLogger,
-  type ScraperOperation,
+  type ScraperLogBundle,
   type ScraperLogEvent,
   type ScraperLogHealth,
-  type ScraperLogBundle,
   type ScraperLoggingStatus,
+  type ScraperOperation,
 } from '../services/scraper-logger.ts';
 import {
   scraperQueue,
-  type ScraperQueueSnapshot,
   type ScraperQueueLimits,
+  type ScraperQueueSnapshot,
   type ScraperQueueStatus,
 } from '../services/scraper-queue.ts';
-import { Providers } from '@manverse/core';
 import { ScraperService } from '../services/scraper-service.ts';
+import type { HonoEnv } from '../types/api.ts';
+import { jsonSuccess } from '../utils/response.ts';
+import { providerEnumSchema } from '../utils/validation.ts';
 
 const scraper = new OpenAPIHono<HonoEnv>({ defaultHook: openApiHook });
 
@@ -25,11 +27,11 @@ const operationSchema = z.enum(
   ['search', 'details', 'chapters', 'chapter', 'image'] as [ScraperOperation, ...ScraperOperation[]],
 );
 
-const eventSchema = z.object({
+const eventSchema: z.ZodType<ScraperLogEvent> = z.object({
   id: z.string(),
   timestamp: z.number(),
   requestId: z.string().optional(),
-  provider: z.nativeEnum(Providers),
+  provider: providerEnumSchema,
   operation: operationSchema,
   ok: z.boolean(),
   durationMs: z.number(),
@@ -45,7 +47,7 @@ const healthSchema: z.ZodType<ScraperLogHealth> = z.object({
   avgDurationMs: z.number(),
   providers: z.array(
     z.object({
-      provider: z.nativeEnum(Providers),
+      provider: providerEnumSchema,
       total: z.number(),
       success: z.number(),
       failed: z.number(),
@@ -95,27 +97,35 @@ const bundleSchema: z.ZodType<ScraperLogBundle> = z.object({
   fileTail: z.array(z.string()),
 });
 
+const laneStatusSchema = z.object({
+  limit: z.number(),
+  active: z.number(),
+  queued: z.number(),
+});
+
 const queueStatusSchema: z.ZodType<ScraperQueueStatus> = z.object({
   updatedAt: z.string(),
-  global: z.object({
-    limit: z.number(),
-    active: z.number(),
-    queued: z.number(),
-  }),
+  global: laneStatusSchema,
   providers: z.array(
     z.object({
-      provider: z.nativeEnum(Providers),
+      provider: providerEnumSchema,
       limit: z.number(),
       active: z.number(),
       queued: z.number(),
     }),
   ),
+  lanes: z
+    .object({
+      http: laneStatusSchema,
+      browser: laneStatusSchema,
+    })
+    .optional(),
 });
 
 const queueLimitsSchema: z.ZodType<ScraperQueueLimits> = z.object({
   enabled: z.boolean(),
   globalLimit: z.number(),
-  providerLimits: z.record(z.nativeEnum(Providers), z.number()),
+  providerLimits: z.record(providerEnumSchema, z.number()),
 });
 
 const queueSnapshotSchema: z.ZodType<ScraperQueueSnapshot> = z.object({
@@ -138,11 +148,7 @@ const healthRoute = createRoute({
   responses: {
     200: {
       description: 'Scraper health summary',
-      content: {
-        'application/json': {
-          schema: healthSchema,
-        },
-      },
+      content: { 'application/json': { schema: createApiSuccessSchema(healthSchema) } },
     },
   },
 });
@@ -153,6 +159,7 @@ const eventsRoute = createRoute({
   method: 'get',
   path: '/events',
   tags: ['scraper'],
+  middleware: [requireAdminOrInternalToken],
   request: {
     query: z.object({
       limit: z.coerce.number().int().min(1).max(200).optional(),
@@ -161,11 +168,7 @@ const eventsRoute = createRoute({
   responses: {
     200: {
       description: 'Recent scraper log events',
-      content: {
-        'application/json': {
-          schema: z.array(eventSchema) as z.ZodType<ScraperLogEvent[]>,
-        },
-      },
+      content: { 'application/json': { schema: createApiSuccessSchema(z.array(eventSchema)) } },
     },
   },
 });
@@ -179,14 +182,11 @@ const loggingStatusRoute = createRoute({
   method: 'get',
   path: '/logging/status',
   tags: ['scraper'],
+  middleware: [requireAdminOrInternalToken],
   responses: {
     200: {
       description: 'Scraper logging status',
-      content: {
-        'application/json': {
-          schema: statusSchema,
-        },
-      },
+      content: { 'application/json': { schema: createApiSuccessSchema(statusSchema) } },
     },
   },
 });
@@ -197,13 +197,12 @@ const loggingToggleRoute = createRoute({
   method: 'post',
   path: '/logging',
   tags: ['scraper'],
+  middleware: [requireAdminOrInternalToken],
   request: {
     body: {
       content: {
         'application/json': {
-          schema: z.object({
-            enabled: z.boolean(),
-          }),
+          schema: z.object({ enabled: z.boolean() }),
         },
       },
     },
@@ -211,11 +210,7 @@ const loggingToggleRoute = createRoute({
   responses: {
     200: {
       description: 'Updated scraper logging status',
-      content: {
-        'application/json': {
-          schema: statusSchema,
-        },
-      },
+      content: { 'application/json': { schema: createApiSuccessSchema(statusSchema) } },
     },
   },
 });
@@ -229,12 +224,13 @@ const loggingClearRoute = createRoute({
   method: 'post',
   path: '/logging/clear',
   tags: ['scraper'],
+  middleware: [requireAdminOrInternalToken],
   responses: {
     200: {
       description: 'Scraper logging buffer cleared',
       content: {
         'application/json': {
-          schema: z.object({ cleared: z.boolean() }),
+          schema: createApiSuccessSchema(z.object({ cleared: z.boolean() })),
         },
       },
     },
@@ -250,19 +246,18 @@ const loggingExportRoute = createRoute({
   method: 'get',
   path: '/logging/export',
   tags: ['scraper'],
+  middleware: [requireAdminOrInternalToken],
   responses: {
     200: {
       description: 'Scraper log export bundle',
-      content: {
-        'application/json': {
-          schema: bundleSchema,
-        },
-      },
+      content: { 'application/json': { schema: createApiSuccessSchema(bundleSchema) } },
     },
   },
 });
 
-scraper.openapi(loggingExportRoute, (c) => jsonSuccess(c, scraperLogger.bundle()));
+scraper.openapi(loggingExportRoute, async (c) =>
+  jsonSuccess(c, await scraperLogger.bundleAsync()),
+);
 
 const queueStatusRoute = createRoute({
   method: 'get',
@@ -271,11 +266,7 @@ const queueStatusRoute = createRoute({
   responses: {
     200: {
       description: 'Scraper queue limits and status',
-      content: {
-        'application/json': {
-          schema: queueSnapshotSchema,
-        },
-      },
+      content: { 'application/json': { schema: createApiSuccessSchema(queueSnapshotSchema) } },
     },
   },
 });
@@ -286,14 +277,17 @@ const queueUpdateRoute = createRoute({
   method: 'post',
   path: '/limits',
   tags: ['scraper'],
+  middleware: [requireAdminOrInternalToken],
   request: {
     body: {
       content: {
         'application/json': {
           schema: z.object({
             enabled: z.boolean().optional(),
-            globalLimit: z.number().int().min(1).max(10).optional(),
-            providerLimits: z.record(z.nativeEnum(Providers), z.number().int().min(1).max(10)).optional(),
+            globalLimit: z.number().int().min(1).max(20).optional(),
+            providerLimits: z
+              .partialRecord(providerEnumSchema, z.number().int().min(1).max(20))
+              .optional(),
           }),
         },
       },
@@ -302,11 +296,7 @@ const queueUpdateRoute = createRoute({
   responses: {
     200: {
       description: 'Updated scraper queue limits',
-      content: {
-        'application/json': {
-          schema: queueSnapshotSchema,
-        },
-      },
+      content: { 'application/json': { schema: createApiSuccessSchema(queueSnapshotSchema) } },
     },
   },
 });
@@ -321,12 +311,13 @@ const cacheClearRoute = createRoute({
   method: 'post',
   path: '/cache/clear',
   tags: ['scraper'],
+  middleware: [requireAdminOrInternalToken],
   request: {
     body: {
       content: {
         'application/json': {
           schema: z.object({
-            provider: z.nativeEnum(Providers).optional(),
+            provider: providerEnumSchema.optional(),
             operation: cacheClearOperationSchema.optional(),
           }),
         },
@@ -337,9 +328,7 @@ const cacheClearRoute = createRoute({
     200: {
       description: 'Scraper cache cleared',
       content: {
-        'application/json': {
-          schema: cacheClearResponseSchema,
-        },
+        'application/json': { schema: createApiSuccessSchema(cacheClearResponseSchema) },
       },
     },
   },

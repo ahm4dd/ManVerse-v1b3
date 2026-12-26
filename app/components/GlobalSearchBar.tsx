@@ -1,10 +1,7 @@
-import React, { useRef } from 'react';
-import { motion } from 'framer-motion';
+import React from 'react';
 import { FilterIcon, SearchIcon, XIcon } from './Icons';
 import SearchSourceMenu from './SearchSourceMenu';
 import type { Source } from '../lib/providers';
-import { getShellSectionMotion } from '../lib/motion';
-import { useGsapReveal } from '../hooks/useGsapReveal';
 
 type ProviderOption = {
   id: Source;
@@ -12,6 +9,8 @@ type ProviderOption = {
 };
 
 interface GlobalSearchBarProps {
+  /** On a phone the search row opens from the search button; wide screens always show it. */
+  phoneOpen: boolean;
   searchQuery: string;
   searchSource: Source;
   showSearchSourceMenu: boolean;
@@ -45,43 +44,37 @@ const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
   onCloseSearchSourceMenu,
   onToggleFilters,
   onClearFilters,
+  phoneOpen,
 }) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const sectionMotion = getShellSectionMotion(1, reducedMotion);
-  useGsapReveal(containerRef, {
-    selector: '[data-gsap-search-item]',
-    y: 10,
-    stagger: 0.045,
-    dependencies: [searchSource],
-  });
   const placeholder =
     searchSource === 'AniList'
-      ? 'Search ManVerse...'
+      ? phoneOpen
+        ? 'Search manga'
+        : 'Search manga and manhwa'
       : searchSource === 'AllProviders'
         ? 'Search all providers...'
         : 'Search Provider...';
 
   return (
-    <motion.div
-      ref={containerRef}
-      className="flex items-center justify-center w-full md:flex-1 md:min-w-[320px] px-0 md:px-2 [@media(min-width:1800px)]:max-w-2xl"
-      initial={sectionMotion.initial}
-      animate={sectionMotion.animate}
-      transition={sectionMotion.transition}
+    <div
+      id="global-search"
+      className={`${phoneOpen ? 'search-row flex' : 'hidden md:flex'} items-center justify-center w-full md:flex-1 md:min-w-0`}
     >
-      <div className="relative w-full flex items-center gap-3">
+      <div className="relative mx-auto w-full max-w-xl flex items-center gap-2">
         <form
           onSubmit={onSearchSubmit}
-          className="glass-surface relative w-full group flex items-center rounded-xl m-0"
-          data-gsap-search-item
+          className="field relative w-full min-w-0 min-h-0 group flex items-center rounded-full p-0 m-0"
         >
-          <div className="absolute inset-y-0 left-4 flex items-center pointer-events-none text-gray-500 group-focus-within:text-primary transition-colors z-10">
-            <SearchIcon className="h-5 w-5" />
+          <div className="absolute inset-y-0 left-3.5 flex items-center pointer-events-none text-gray-500 group-focus-within:text-primary transition-colors z-10">
+            <SearchIcon className="h-4 w-4" />
           </div>
           <input
-            type="text"
+            id="global-search-input"
+            type="search"
+            enterKeyHint="search"
+            aria-label={placeholder}
             placeholder={placeholder}
-            className="w-full h-12 bg-transparent border-0 rounded-xl pl-12 pr-[180px] sm:pr-[200px] md:pr-[220px] text-base text-white placeholder-gray-500 focus:outline-none focus:ring-0 transition-all font-medium"
+            className="w-full min-w-0 h-11 md:h-10 bg-transparent border-0 rounded-full pl-10 pr-[124px] text-base md:text-sm text-white placeholder-gray-500 focus:outline-none focus-visible:outline-none"
             value={searchQuery}
             onChange={(event) => onSearchQueryChange(event.target.value)}
           />
@@ -99,52 +92,35 @@ const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
         </form>
 
         <button
-          onClick={() =>
-            onSearchSourceChange(searchSource === 'AllProviders' ? 'AniList' : 'AllProviders')
-          }
-          data-active={searchSource === 'AllProviders'}
-          className={`glass-control hidden sm:flex h-12 px-4 items-center justify-center rounded-xl flex-shrink-0 text-xs font-bold uppercase tracking-wide ${
-            searchSource === 'AllProviders'
-              ? 'text-white'
-              : 'text-gray-300 hover:text-white'
-          }`}
-          title="Search across all providers"
-          type="button"
-          data-gsap-search-item
-        >
-          All Providers
-        </button>
-
-        <button
           onClick={onToggleFilters}
           aria-expanded={showFilters}
           aria-controls="global-search-filters"
           data-active={showFilters || isFiltersDirty}
-          className={`glass-control h-12 w-12 flex items-center justify-center rounded-xl flex-shrink-0 ${
+          className={`glass-control h-11 w-11 md:h-10 md:w-10 flex items-center justify-center rounded-full flex-shrink-0 ${
             showFilters || isFiltersDirty
               ? 'text-white'
               : 'text-gray-400 hover:text-white'
           }`}
           title="Toggle Filters"
+          aria-label="Filters"
           type="button"
-          data-gsap-search-item
         >
-          <FilterIcon className="w-5 h-5" />
+          <FilterIcon className="w-4 h-4" />
         </button>
 
         {(searchQuery || isFiltersDirty) && (
           <button
             onClick={onClearFilters}
-            className="glass-control h-12 w-12 flex items-center justify-center rounded-xl text-gray-400 hover:text-red-200 flex-shrink-0"
+            className="glass-control h-11 w-11 md:h-10 md:w-10 flex items-center justify-center rounded-full text-gray-400 hover:text-white flex-shrink-0"
             title="Clear Search & Filters"
+            aria-label="Clear search and filters"
             type="button"
-            data-gsap-search-item
-          >
-            <XIcon className="w-5 h-5" />
+            >
+            <XIcon className="w-4 h-4" />
           </button>
         )}
       </div>
-    </motion.div>
+    </div>
   );
 };
 

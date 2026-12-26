@@ -1,8 +1,7 @@
 import React from 'react';
+import type { UpdateStatus as DesktopUpdateStatus } from '../lib/desktop';
 
-type UpdateStatus = {
-  version?: string;
-} | null;
+type UpdateStatus = Partial<DesktopUpdateStatus> | null;
 
 interface UpdateBannersProps {
   updateStatus: UpdateStatus;
@@ -34,7 +33,7 @@ const UpdateBanners: React.FC<UpdateBannersProps> = ({
             </div>
             <button
               onClick={onDismiss}
-              className="px-3 py-2 rounded-lg text-xs font-semibold text-gray-300 border border-white/10 hover:text-white hover:bg-white/5 transition"
+              className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
             >
               Dismiss
             </button>
@@ -56,13 +55,13 @@ const UpdateBanners: React.FC<UpdateBannersProps> = ({
             <div className="flex items-center gap-3">
               <button
                 onClick={onInstall}
-                className="px-4 py-2 rounded-lg text-xs font-bold bg-primary text-black shadow-lg shadow-primary/30 transition hover:brightness-110"
+                className="btn btn-primary min-h-0 h-9 px-3.5 text-xs"
               >
                 Restart now
               </button>
               <button
                 onClick={onDismiss}
-                className="px-3 py-2 rounded-lg text-xs font-semibold text-gray-300 border border-white/10 hover:text-white hover:bg-white/5 transition"
+                className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
               >
                 Later
               </button>

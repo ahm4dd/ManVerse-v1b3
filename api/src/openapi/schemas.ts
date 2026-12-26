@@ -26,6 +26,7 @@ export const ApiSuccessUnknownSchema = createApiSuccessSchema(z.unknown());
 
 export const AuthUrlSchema = z.object({
   authUrl: z.string().url(),
+  ticket: z.string().optional(),
 });
 
 export const TokenSchema = z.object({

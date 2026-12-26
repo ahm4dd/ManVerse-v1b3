@@ -3,32 +3,31 @@ import DesktopTitleBar from './DesktopTitleBar';
 
 interface AppShellProps {
   isDesktop: boolean;
-  navHeight: number;
   children: React.ReactNode;
 }
 
-const AppShell: React.FC<AppShellProps> = ({ isDesktop, navHeight, children }) => {
+const AppShell: React.FC<AppShellProps> = ({ isDesktop, children }) => {
+  const theme = 'app-canvas bg-background text-white font-sans selection:bg-primary/30 flex flex-col';
+
+  if (isDesktop) {
+    // The title bar and navigation sit outside the part that scrolls (lib/scroller.ts).
+    // `clip`, because focus moving to something off screen can still scroll a `hidden` box.
+    return (
+      <div className={`${theme} h-[100dvh] overflow-clip`}>
+        <DesktopTitleBar />
+        <div className="relative min-h-0 flex-1">{children}</div>
+      </div>
+    );
+  }
+
   return (
     <div
-      className={`app-canvas bg-background text-white min-h-[100dvh] min-h-app font-sans selection:bg-primary/30 transition-colors duration-300 flex flex-col ${
-        isDesktop ? 'pt-9' : ''
-      }`}
-      style={
-        !isDesktop
-          ? ({
-              '--nav-height': `${navHeight}px`,
-              minHeight: 'var(--app-height)',
-            } as React.CSSProperties)
-          : undefined
-      }
+      className={`${theme} min-h-app`}
+      style={{
+        minHeight: 'var(--app-height)',
+      }}
     >
-      <div aria-hidden className="app-orb app-orb--one" />
-      <div aria-hidden className="app-orb app-orb--two" />
-
-      <div className="relative z-[1] flex min-h-[inherit] flex-col">
-        <DesktopTitleBar />
-        {children}
-      </div>
+      <div className="relative z-[1] flex min-h-[inherit] w-full min-w-0 flex-col">{children}</div>
     </div>
   );
 };

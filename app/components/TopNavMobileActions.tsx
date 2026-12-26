@@ -1,11 +1,14 @@
 import React, { useEffect, useRef } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { BellIcon, ChevronDown, SyncIcon } from './Icons';
+import logoUrl from '../assets/logo.png';
+import { AnimatePresence, m } from 'framer-motion';
+import { BellIcon, ChevronDown, GearIcon, SearchIcon, SyncIcon } from './Icons';
 import NotificationsMenu from './NotificationsMenu';
+import { useUnreadChapters } from '../hooks/useUnreadChapters';
 import { getMenuMotion } from '../lib/motion';
 import { focusFirstMenuItem, handleMenuKeyDown } from '../lib/menu-navigation';
 
 interface TopNavMobileUser {
+  id?: number;
   name?: string;
   avatar?: {
     large?: string;
@@ -14,6 +17,8 @@ interface TopNavMobileUser {
 
 interface TopNavMobileActionsProps {
   user: TopNavMobileUser | null;
+  searchOpen: boolean;
+  onToggleSearch: () => void;
   reducedMotion: boolean;
   showNotifications: boolean;
   showProfileMenu: boolean;
@@ -44,6 +49,8 @@ interface TopNavMobileActionsProps {
 
 const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
   user,
+  searchOpen,
+  onToggleSearch,
   reducedMotion,
   showNotifications,
   showProfileMenu,
@@ -71,6 +78,7 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
   onDemoLogin,
   onNavigateLogin,
 }) => {
+  const unreadChapters = useUnreadChapters();
   const menuMotion = getMenuMotion(reducedMotion);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const loginMenuRef = useRef<HTMLDivElement | null>(null);
@@ -86,17 +94,32 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
   }, [showLoginMenu]);
 
   return (
-    <div className="ml-auto flex items-center gap-2 md:hidden">
+    <div className="ml-auto flex items-center gap-1 md:hidden">
+      <button
+        type="button"
+        onClick={onToggleSearch}
+        aria-expanded={searchOpen}
+        aria-controls="global-search"
+        aria-label={searchOpen ? 'Close search' : 'Search'}
+        className={`flex h-11 w-11 items-center justify-center rounded-full ${
+          searchOpen ? 'bg-white/10 text-white' : 'text-gray-300'
+        }`}
+      >
+        <SearchIcon className="h-5 w-5" />
+      </button>
+
       <div className="relative">
         <button
           onClick={onToggleNotifications}
           aria-haspopup="menu"
           aria-expanded={showNotifications}
           aria-label="Toggle notifications"
-          className="glass-control p-2.5 rounded-xl text-gray-300 hover:text-white relative"
+          className="flex h-11 w-11 items-center justify-center rounded-full text-gray-300 hover:text-white relative"
         >
           <BellIcon className="w-5 h-5" />
-          <span className="absolute top-2.5 right-2.5 w-2 h-2 bg-red-500 rounded-full border border-surface"></span>
+          {unreadChapters && (
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 bg-red-500 rounded-full border border-surface"></span>
+          )}
         </button>
         {showNotifications && (
           <NotificationsMenu onClose={onCloseNotifications} user={user} />
@@ -106,19 +129,29 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
       {user && (
         <button
           onClick={onSyncNow}
-          className={`glass-control p-2.5 rounded-xl relative ${
+          className={`flex h-11 w-11 items-center justify-center rounded-full relative ${
             syncLoading ? 'text-primary' : 'text-gray-300 hover:text-white'
           }`}
           title={syncPending > 0 ? `${syncPending} pending sync` : 'All synced'}
+          aria-label={syncPending > 0 ? `Sync now, ${syncPending} pending` : 'Sync now'}
         >
           <SyncIcon className={`w-5 h-5 ${syncLoading ? 'animate-spin' : ''}`} />
           {syncPending > 0 && (
-            <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-[10px] font-bold text-black flex items-center justify-center">
+            <span className="absolute top-0 right-0 min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-[10px] font-bold text-black flex items-center justify-center">
               {syncPending}
             </span>
           )}
         </button>
       )}
+
+      <button
+        type="button"
+        onClick={onOpenSettingsAccount}
+        aria-label="Settings"
+        className="flex h-11 w-11 items-center justify-center rounded-full text-gray-300 hover:text-white"
+      >
+        <GearIcon className="h-5 w-5" />
+      </button>
 
       {user ? (
         <div className="relative">
@@ -128,10 +161,10 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
             aria-expanded={showProfileMenu}
             aria-controls="profile-menu-mobile"
             aria-label="Toggle account menu"
-            className="flex items-center gap-2"
+            className="flex h-11 w-11 items-center justify-center"
           >
             <img
-              src={user?.avatar?.large || '/logo.png'}
+              src={user?.avatar?.large || logoUrl}
               alt="avatar"
               className="w-9 h-9 rounded-full border border-surfaceHighlight cursor-pointer hover:ring-2 ring-primary transition-all object-cover aspect-square shrink-0"
             />
@@ -140,7 +173,7 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
           <AnimatePresence>
             {showProfileMenu && (
               <>
-                <motion.div
+                <m.div
                   className="fixed inset-0 z-10"
                   onClick={onCloseProfileMenu}
                   initial={menuMotion.backdrop.initial}
@@ -148,7 +181,7 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
                   exit={menuMotion.backdrop.exit}
                   transition={menuMotion.backdrop.transition}
                 />
-                <motion.div
+                <m.div
                   ref={profileMenuRef}
                   id="profile-menu-mobile"
                   role="menu"
@@ -212,7 +245,7 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
                   >
                     Sign out
                   </button>
-                </motion.div>
+                </m.div>
               </>
             )}
           </AnimatePresence>
@@ -225,7 +258,7 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
             aria-expanded={showLoginMenu}
             aria-controls="login-menu-mobile"
             aria-label="Toggle login menu"
-            className="glass-login-cta flex text-xs font-bold px-3 py-2 rounded-xl transition-colors items-center gap-2"
+            className="glass-login-cta ml-1 flex min-h-[2.75rem] items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition-colors"
           >
             Login
             <ChevronDown className="w-4 h-4" />
@@ -234,7 +267,7 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
           <AnimatePresence>
             {showLoginMenu && (
               <>
-                <motion.div
+                <m.div
                   className="fixed inset-0 z-10"
                   onClick={onCloseLoginMenu}
                   initial={menuMotion.backdrop.initial}
@@ -242,7 +275,7 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
                   exit={menuMotion.backdrop.exit}
                   transition={menuMotion.backdrop.transition}
                 />
-                <motion.div
+                <m.div
                   ref={loginMenuRef}
                   id="login-menu-mobile"
                   role="menu"
@@ -269,18 +302,35 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
                   {loginBlocked && (
                     <div className="mx-2 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
                       <div>{loginBlockMessage}</div>
-                      {canManageRedirect && (
+                      {canManageRedirect ? (
                         <button
                           onClick={onOpenRedirectFix}
                           role="menuitem"
                           data-menu-item="true"
-                          className="mt-1 text-xs font-semibold text-primary hover:text-white"
+                          className="mt-1.5 text-xs font-semibold text-primary hover:text-white"
                         >
                           Fix redirect URL
+                        </button>
+                      ) : (
+                        <button
+                          onClick={onNavigateLogin}
+                          role="menuitem"
+                          data-menu-item="true"
+                          className="mt-1.5 text-xs font-semibold text-primary hover:text-white"
+                        >
+                          Sign in with pairing code
                         </button>
                       )}
                     </div>
                   )}
+                  <button
+                    onClick={onNavigateLogin}
+                    role="menuitem"
+                    data-menu-item="true"
+                    className="w-full text-left px-4 py-3 text-sm font-medium text-primary hover:text-white hover:bg-white/5 transition-colors"
+                  >
+                    Connect with pairing code
+                  </button>
                   <button
                     onClick={onDemoLogin}
                     role="menuitem"
@@ -321,7 +371,7 @@ const TopNavMobileActions: React.FC<TopNavMobileActionsProps> = ({
                   >
                     Learn more
                   </button>
-                </motion.div>
+                </m.div>
               </>
             )}
           </AnimatePresence>

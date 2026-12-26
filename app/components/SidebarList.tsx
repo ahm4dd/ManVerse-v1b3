@@ -1,5 +1,6 @@
 import React from 'react';
 import { Series } from '../types';
+import { rememberCover } from '../lib/cover-travel';
 import { StarIcon } from './Icons';
 
 interface SidebarListProps {
@@ -10,46 +11,34 @@ interface SidebarListProps {
 
 const SidebarList: React.FC<SidebarListProps> = ({ title, items, onNavigate }) => {
   return (
-    <div className="bg-surfaceHighlight/30 rounded-2xl border border-white/5 p-5">
-      <h3 className="text-lg font-bold text-white mb-5 flex items-center gap-2">
-         <span className="w-1 h-5 bg-primary rounded-full"></span>
-         {title}
-      </h3>
-      
-      <div className="flex flex-col gap-4">
+    <section>
+      <h2 className="title mb-4 text-xl">{title}</h2>
+      <ol className="space-y-4">
         {items.map((item, index) => (
-          <div 
-            key={item.id} 
-            onClick={() => onNavigate(item.id)}
-            className="group flex gap-4 cursor-pointer hover:bg-white/5 p-2 rounded-xl transition-colors -mx-2"
-          >
-            {/* Rank Number */}
-            <div className={`w-6 flex-shrink-0 flex items-center justify-center text-lg font-black ${index < 3 ? 'text-primary' : 'text-gray-600'}`}>
-              {index + 1}
-            </div>
-
-            {/* Image */}
-            <div className="w-12 h-16 flex-shrink-0 rounded-md overflow-hidden bg-surfaceHighlight relative">
-               <img src={item.image} alt={item.title} className="w-full h-full object-cover" loading="lazy" />
-            </div>
-
-            {/* Info */}
-            <div className="flex-1 min-w-0 flex flex-col justify-center">
-               <h4 className="text-sm font-bold text-gray-200 group-hover:text-white line-clamp-2 leading-tight mb-1">
-                 {item.title}
-               </h4>
-               <div className="flex items-center gap-3 text-xs text-gray-500">
-                  <span className="flex items-center gap-1">
-                     <StarIcon className="w-3 h-3 text-yellow-500" fill />
-                     {item.rating}
-                  </span>
-                  <span>{item.type || 'Manga'}</span>
-               </div>
-            </div>
-          </div>
+          <li key={item.id}>
+            <button
+              type="button"
+              onClick={() => {
+                rememberCover(item.id, item);
+                onNavigate(item.id);
+              }}
+              className="row flex w-full items-center gap-4 text-left"
+            >
+              <span className="figure w-6 flex-none text-center text-2xl !text-gray-500">{index + 1}</span>
+              <img src={item.image} alt="" data-cover={item.id} className="book h-[72px] w-12 flex-none object-cover" loading="lazy" decoding="async" />
+              <span className="min-w-0">
+                <span className="line-clamp-2 text-sm font-semibold leading-snug text-white">{item.title}</span>
+                <span className="mt-1 flex items-center gap-1.5 text-[0.8125rem] text-gray-400">
+                  <StarIcon className="h-3 w-3" fill />
+                  {item.rating}
+                  <span className="text-gray-500">{item.type || 'Manga'}</span>
+                </span>
+              </span>
+            </button>
+          </li>
         ))}
-      </div>
-    </div>
+      </ol>
+    </section>
   );
 };
 

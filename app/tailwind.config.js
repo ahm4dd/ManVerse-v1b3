@@ -25,7 +25,7 @@ module.exports = {
         },
       },
       fontFamily: {
-        sans: ['"Plus Jakarta Sans"', 'sans-serif'],
+        sans: ['var(--font-ui)'],
       },
       animation: {
         'fade-in': 'fadeIn 0.3s ease-out',

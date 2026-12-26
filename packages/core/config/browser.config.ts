@@ -7,7 +7,7 @@ import { type BrowserConfig } from './types.ts';
  * You can override these by creating a custom config file.
  */
 export const defaultBrowserConfig: BrowserConfig = {
-  headless: 'shell',
+  headless: true,
   args: [
     '--no-sandbox',
     '--disable-setuid-sandbox',
@@ -21,5 +21,5 @@ export const defaultBrowserConfig: BrowserConfig = {
   },
   timeout: 60000, // 60 seconds
   userAgent:
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
 };

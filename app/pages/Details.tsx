@@ -1,14 +1,22 @@
+import Picker from '../components/Picker';
+import { openExternal } from '../lib/external';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Chapter, Series, SeriesDetails } from '../types';
+import { useQuery } from '@tanstack/react-query';
+import { Chapter, Series, SeriesDetails, type DownloadedChapter } from '../types';
 import { api } from '../lib/api';
 import { anilistApi } from '../lib/anilist';
 import { history, type HistoryItem } from '../lib/history';
 import { ChevronLeft, StarIcon, ChevronDown, SearchIcon, LibraryIcon } from '../components/Icons';
 import SeriesCard from '../components/SeriesCard';
-import ProviderStatusPills from '../components/ProviderStatusPills';
+import { applyCoverAtmosphere, clearCoverAtmosphere } from '../lib/cover-atmosphere';
+import { knownCover, landed } from '../lib/cover-travel';
+import WhereToRead from './details/WhereToRead';
 import ProviderHealthPanel from '../components/ProviderHealthPanel';
 import { useNotification } from '../lib/notifications';
-import { motion } from 'framer-motion';
+import { useDownloadQueue } from '../hooks/useDownloadQueue';
+import { desktopApi } from '../lib/desktop';
+import { AnimatePresence, m } from 'framer-motion';
+import { queryClient } from '../lib/query-client';
 import {
   Providers,
   type ProviderType,
@@ -41,10 +49,11 @@ import {
 import type { ReconcileChoice, ReconcileContext } from './details/types';
 import {
   buildProviderSearchTerms,
+  isAbortError,
   normalizeProviderInput,
-  normalizeSearchKey,
+  providerFallbackTerms,
   rankProviderResults,
-  scoreTitleMatch,
+  searchByNames,
 } from './details/provider-search';
 import {
   getChapterByProgress,
@@ -63,8 +72,11 @@ interface DetailsProps {
 }
 
 const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack, user }) => {
-  const [data, setData] = useState<SeriesDetails | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialDetails = queryClient.getQueryData<SeriesDetails>(['anilist-media', seriesId]) ?? null;
+  const initialProviderSeries =
+    queryClient.getQueryData<SeriesDetails>(['details-provider-series', seriesId]) ?? null;
+  const [data, setData] = useState<SeriesDetails | null>(initialDetails);
+  const [loading, setLoading] = useState(!initialDetails);
   const { notify } = useNotification();
   
   // View State
@@ -75,26 +87,32 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   const [providerRefreshing, setProviderRefreshing] = useState(false);
   const [providerCacheHit, setProviderCacheHit] = useState(false);
   const [providerResults, setProviderResults] = useState<Series[] | null>(null);
+  const [providerTried, setProviderTried] = useState<Partial<Record<ProviderType, string[]>>>({});
   const [providerSearchScope, setProviderSearchScope] = useState<'single' | 'all'>('single');
-  const [providerSearchPending, setProviderSearchPending] = useState(0);
-  const [providerSearchTotal, setProviderSearchTotal] = useState(0);
   const [providerSearchStatuses, setProviderSearchStatuses] = useState<
-    Record<ProviderType, ProviderSearchStatus>
+    Partial<Record<ProviderType, ProviderSearchStatus>>
   >({});
   const [providerSearchErrors, setProviderSearchErrors] = useState<
-    Record<ProviderType, ProviderErrorInfo>
+    Partial<Record<ProviderType, ProviderErrorInfo>>
   >({});
-  const [activeProviderSeries, setActiveProviderSeries] = useState<SeriesDetails | null>(null);
-  const [selectedProvider, setSelectedProvider] = useState<ProviderType>(DEFAULT_PROVIDER);
+  const [activeProviderSeries, setActiveProviderSeries] = useState<SeriesDetails | null>(
+    initialProviderSeries,
+  );
+  const [selectedProvider, setSelectedProvider] = useState<ProviderType>(
+    initialProviderSeries && isProviderSource(initialProviderSeries.source)
+      ? initialProviderSeries.source
+      : DEFAULT_PROVIDER,
+  );
   const [showProviderMenu, setShowProviderMenu] = useState(false);
   const [manualQuery, setManualQuery] = useState('');
   const [manualProviderUrl, setManualProviderUrl] = useState('');
   const [historyMatch, setHistoryMatch] = useState<HistoryItem | null>(null);
   const [readChapterIds, setReadChapterIds] = useState<Set<string>>(new Set());
-  const [downloadedChapterIds, setDownloadedChapterIds] = useState<Set<string>>(new Set());
-  const [downloadedChaptersByNumber, setDownloadedChaptersByNumber] = useState<Record<string, number>>({});
   const dataSource: Source = data?.source ?? 'AniList';
   const [queuedChapterIds, setQueuedChapterIds] = useState<Set<string>>(new Set());
+  const [deletingDownloadId, setDeletingDownloadId] = useState<number | null>(null);
+  const [cancelingJobId, setCancelingJobId] = useState<string | null>(null);
+  const [activeScoreIndex, setActiveScoreIndex] = useState<number | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedChapterIds, setSelectedChapterIds] = useState<Set<string>>(new Set());
   const [batchDownloading, setBatchDownloading] = useState(false);
@@ -113,8 +131,21 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   const [reconcileContext, setReconcileContext] = useState<ReconcileContext | null>(null);
   const [reconcileChoice, setReconcileChoice] = useState<ReconcileChoice>('higher');
   const [reconcileLoading, setReconcileLoading] = useState(false);
+  const [loadingSelection, setLoadingSelection] = useState<{
+    id: string;
+    provider: ProviderType;
+  } | null>(null);
+  const [mappedLoadError, setMappedLoadError] = useState<{
+    provider: ProviderType;
+    message: string;
+  } | null>(null);
   const providerSearchTokenRef = useRef(0);
   const autoProviderSearchRef = useRef<string | null>(null);
+  const providerSearchAbortRef = useRef<AbortController | null>(null);
+  const providerSelectTokenRef = useRef(0);
+  const providerSelectAbortRef = useRef<AbortController | null>(null);
+  const tryOtherNamesAbortRef = useRef<Map<ProviderType, AbortController>>(new Map());
+  const [mappingResolvedForId, setMappingResolvedForId] = useState<string | null>(null);
   const showProviderHealth = providerLoading || providerResults !== null || showProviderRemap;
   const { health: scraperHealth, queue: scraperQueue } = useScraperStatus(showProviderHealth);
 
@@ -126,21 +157,30 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
 
   // Library State
   const [userStatus, setUserStatus] = useState<string | null>(null);
+  const [descriptionOpen, setDescriptionOpen] = useState(false);
   const [showStatusMenu, setShowStatusMenu] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
 
+  const heroCover = data?.image ?? knownCover(seriesId)?.image ?? null;
   useEffect(() => {
+    if (heroCover) applyCoverAtmosphere(heroCover);
+  }, [heroCover]);
+  useEffect(() => () => clearCoverAtmosphere(), []);
+
+  useEffect(() => {
+    const controller = new AbortController();
     const load = async () => {
-      setLoading(true);
+      const cachedDetails = queryClient.getQueryData<SeriesDetails>(['anilist-media', seriesId]) ?? null;
+      const cachedProvider =
+        queryClient.getQueryData<SeriesDetails>(['details-provider-series', seriesId]) ?? null;
+      setLoading(!cachedDetails);
       setActiveTab('Chapters');
-      setActiveProviderSeries(null);
+      setActiveProviderSeries(cachedProvider);
       setProviderResults(null);
       setProviderLoading(false);
       setProviderRefreshing(false);
       setProviderCacheHit(false);
       setProviderSearchScope('single');
-      setProviderSearchPending(0);
-      setProviderSearchTotal(0);
       setProviderSearchStatuses({});
       setProviderSearchErrors({});
       setManualQuery('');
@@ -163,6 +203,13 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       setReconcileContext(null);
       setReconcileChoice('higher');
       setReconcileLoading(false);
+      setLoadingSelection(null);
+      setMappedLoadError(null);
+      setMappingResolvedForId(cachedDetails ? cachedDetails.id : null);
+      setData(cachedDetails);
+      if (cachedDetails?.userListStatus) {
+        setUserStatus(cachedDetails.userListStatus);
+      }
       try {
         // Determine source based on ID format (Numeric = AniList, String = Provider)
         const inferredProvider = detectProviderFromSeriesId(seriesId);
@@ -172,85 +219,139 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
           : source && isProviderSource(source)
             ? source
             : inferredProvider ?? DEFAULT_PROVIDER;
-        const details = await api.getSeriesDetails(seriesId, resolvedSource);
+        const details = await api.getSeriesDetails(seriesId, resolvedSource, {
+          signal: controller.signal,
+        });
+        await landed();
+        if (controller.signal.aborted) return;
+        queryClient.setQueryData(['anilist-media', seriesId], details);
         setData(details);
         setUserStatus(details.userListStatus || null);
 
         // If we loaded directly from provider (e.g. from Home provider search), set it as active for reading
         if (isProviderSource(resolvedSource)) {
+           queryClient.setQueryData(['details-provider-series', seriesId], details);
            setActiveProviderSeries(details);
+           setMappingResolvedForId(details.id);
         }
       } catch (e) {
+        if (controller.signal.aborted || (e instanceof Error && e.name === 'AbortError')) return;
         console.error(e);
         notify("Failed to load series details.", 'error');
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     };
-    load();
+    void load();
+    return () => {
+      controller.abort();
+      providerSearchTokenRef.current += 1;
+      if (providerSearchAbortRef.current) {
+        providerSearchAbortRef.current.abort();
+        providerSearchAbortRef.current = null;
+      }
+      tryOtherNamesAbortRef.current.forEach((ctrl) => ctrl.abort());
+      tryOtherNamesAbortRef.current.clear();
+      providerSelectTokenRef.current += 1;
+      if (providerSelectAbortRef.current) {
+        providerSelectAbortRef.current.abort();
+        providerSelectAbortRef.current = null;
+      }
+    };
   }, [seriesId, source]);
 
+  // Mapping-first flow: fetch mappings first, and ONLY fetch mapped provider details if an active mapping exists.
   useEffect(() => {
     if (!data) return;
     if (isProviderSource(dataSource)) {
       if (selectedProvider !== dataSource) {
         setSelectedProvider(dataSource);
       }
+      setMappingResolvedForId(data.id);
       return;
     }
 
+    const controller = new AbortController();
     let cancelled = false;
-    api
-      .getProviderMappings(data.id)
-      .then((mappings) => {
-        if (cancelled) return;
-        if (!mappings?.length) return;
-        const activeMapping =
-          mappings.find((mapping) => mapping.mapping?.is_active === 1) ?? mappings[0];
-        const providerId = activeMapping?.mapping?.provider || activeMapping?.provider?.provider;
-        if (!providerId) return;
-        if (allProviderOptions.some((provider) => provider.id === providerId)) {
-          if (selectedProvider !== providerId) {
-            setSelectedProvider(providerId as ProviderType);
+    const currentDataId = data.id;
+
+    const resolveMapping = async () => {
+      try {
+        const mappings = await api.getProviderMappings(currentDataId, {
+          signal: controller.signal,
+        });
+        if (cancelled || controller.signal.aborted) return;
+
+        if (mappings?.length) {
+          const activeMapping =
+            mappings.find((mapping) => mapping.mapping?.is_active === 1) ?? mappings[0];
+          const rawProviderId =
+            activeMapping?.mapping?.provider || activeMapping?.provider?.provider;
+          const validProvider =
+            rawProviderId && allProviderOptions.some((provider) => provider.id === rawProviderId)
+              ? (rawProviderId as ProviderType)
+              : null;
+
+          if (validProvider) {
+            setSelectedProvider(validProvider);
+            const hasCached = Boolean(
+              queryClient.getQueryData<SeriesDetails>(['details-provider-series', seriesId])?.chapters
+                ?.length,
+            );
+            if (!hasCached) setProviderLoading(true);
+            try {
+              const details = await api.getMappedProviderDetails(currentDataId, validProvider, {
+                signal: controller.signal,
+              });
+              if (!cancelled && !controller.signal.aborted) {
+                if (details?.chapters?.length) {
+                  queryClient.setQueryData(['details-provider-series', seriesId], details);
+                  setActiveProviderSeries(details);
+                  setProviderResults(null);
+                  setMappedLoadError(null);
+                } else if (!hasCached) {
+                  setMappedLoadError({
+                    provider: validProvider,
+                    message: `No chapters were returned by ${providerLabel(validProvider)}.`,
+                  });
+                }
+              }
+            } catch (err) {
+              if (cancelled || controller.signal.aborted || isAbortError(err)) return;
+              if (
+                !queryClient.getQueryData<SeriesDetails>(['details-provider-series', seriesId])
+                  ?.chapters?.length
+              ) {
+                setMappedLoadError({
+                  provider: validProvider,
+                  message: getProviderErrorInfo(err).message,
+                });
+              }
+            } finally {
+              if (!cancelled && !controller.signal.aborted) {
+                setProviderLoading(false);
+              }
+            }
           }
         }
-      })
-      .catch(() => {
-        // No mapping stored yet.
-      });
+      } catch {
+        // No mapping stored yet or aborted.
+      } finally {
+        if (!cancelled && !controller.signal.aborted) {
+          setMappingResolvedForId(currentDataId);
+        }
+      }
+    };
+
+    void resolveMapping();
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [data?.id, dataSource]);
-
-  useEffect(() => {
-    if (!data) return;
-    if (dataSource !== 'AniList') return;
-    if (activeProviderSeries) return;
-
-    let cancelled = false;
-    setProviderLoading(true);
-
-    api
-      .getMappedProviderDetails(data.id, selectedProvider)
-      .then((details) => {
-        if (cancelled) return;
-        setActiveProviderSeries(details);
-        setProviderResults(null);
-      })
-      .catch(() => {
-        if (cancelled) return;
-      })
-      .finally(() => {
-        if (cancelled) return;
-        setProviderLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [data, activeProviderSeries, selectedProvider]);
 
   useEffect(() => {
     if (!data) return;
@@ -263,12 +364,13 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       activeProviderSource && isProviderSource(activeProviderSource)
         ? activeProviderSource
         : inferredProvider ?? dataSource;
+    const controller = new AbortController();
     let cancelled = false;
 
     api
-      .getProviderMappingByProviderId(providerId, provider)
+      .getProviderMappingByProviderId(providerId, provider, { signal: controller.signal })
       .then((mapping) => {
-        if (cancelled) return;
+        if (cancelled || controller.signal.aborted) return;
         if (mapping.anilist) {
           const title = mapping.anilist.title_english || mapping.anilist.title_romaji;
           setLinkedAniList({
@@ -281,12 +383,13 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
         }
       })
       .catch(() => {
-        if (cancelled) return;
+        if (cancelled || controller.signal.aborted) return;
         setLinkedAniList(null);
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [data, activeProviderSeries]);
 
@@ -328,234 +431,162 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setReadChapterIds(readIds);
   }, [data, activeProviderSeries, data?.mediaListEntry?.progress]);
 
-  const refreshDownloadedChapters = async (providerMangaId?: number) => {
-    if (!providerMangaId) {
-      setDownloadedChapterIds(new Set());
-      setDownloadedChaptersByNumber({});
-      return;
+  const { findJob, refreshQueue, cancelJob } = useDownloadQueue({ notify });
+
+  const activeProviderMangaId = activeProviderSeries?.providerMangaId;
+  const downloadedChaptersQuery = useQuery({
+    queryKey: ['downloaded-chapters', activeProviderMangaId],
+    queryFn: ({ signal }) => api.listDownloadedChapters(activeProviderMangaId!, { signal }),
+    enabled: Boolean(activeProviderMangaId),
+    staleTime: 30_000,
+  });
+
+  const downloadedChaptersByNumber = useMemo(() => {
+    const byNumber: Record<string, DownloadedChapter> = {};
+    for (const chapter of downloadedChaptersQuery.data ?? []) {
+      byNumber[chapter.chapterNumber] = chapter;
     }
-    try {
-      const chapters = await api.listDownloadedChapters(providerMangaId);
-      const downloadedIds = new Set<string>();
-      const byNumber: Record<string, number> = {};
-      chapters.forEach((chapter) => {
-        byNumber[chapter.chapterNumber] = chapter.id;
+    return byNumber;
+  }, [downloadedChaptersQuery.data]);
+
+  const downloadedChapterIds = useMemo(() => {
+    const downloadedIds = new Set<string>();
+    if (activeProviderSeries?.chapters) {
+      activeProviderSeries.chapters.forEach((chapter) => {
+        if (downloadedChaptersByNumber[chapter.number]) {
+          downloadedIds.add(chapter.id);
+        }
       });
-      if (activeProviderSeries?.chapters) {
-        activeProviderSeries.chapters.forEach((chapter) => {
-          if (byNumber[chapter.number]) {
-            downloadedIds.add(chapter.id);
-          }
-        });
-      }
-      setDownloadedChapterIds(downloadedIds);
-      setDownloadedChaptersByNumber(byNumber);
-    } catch (error) {
-      console.warn('Failed to load downloaded chapters', error);
-      setDownloadedChapterIds(new Set());
-      setDownloadedChaptersByNumber({});
     }
+    return downloadedIds;
+  }, [activeProviderSeries?.chapters, downloadedChaptersByNumber]);
+
+  const refreshDownloadedChapters = async (providerMangaId?: number) => {
+    if (!providerMangaId) return;
+    await queryClient.invalidateQueries({ queryKey: ['downloaded-chapters', providerMangaId] });
+    await queryClient.invalidateQueries({ queryKey: ['offline-library'] });
+    await queryClient.invalidateQueries({ queryKey: ['downloaded-series', providerMangaId] });
   };
 
   useEffect(() => {
-    refreshDownloadedChapters(activeProviderSeries?.providerMangaId);
-  }, [activeProviderSeries?.providerMangaId, activeProviderSeries?.chapters?.length]);
+    setActiveScoreIndex(null);
+  }, [seriesId]);
 
   useEffect(() => {
     setSelectionMode(false);
     setSelectedChapterIds(new Set());
   }, [activeProviderSeries?.id]);
 
-  const searchProvider = async (providerId: ProviderType, query: string) => {
-    if (!data) return;
-    if (!providerBaseUrl(providerId)) return;
+  const searchOneProvider = async (providerId: ProviderType, terms: string[]) => {
+    if (!data || !providerBaseUrl(providerId)) return;
 
     const searchToken = ++providerSearchTokenRef.current;
-    const isStale = () => providerSearchTokenRef.current !== searchToken;
-    setProviderLoading(true);
-    setProviderRefreshing(false);
-    setProviderCacheHit(false);
-    setProviderResults(null);
+    providerSearchAbortRef.current?.abort();
+    tryOtherNamesAbortRef.current.forEach((ctrl) => ctrl.abort());
+    tryOtherNamesAbortRef.current.clear();
+    const controller = new AbortController();
+    providerSearchAbortRef.current = controller;
     setShowProviderMenu(false);
     setSelectedProvider(providerId);
     setProviderSearchScope('single');
-    setProviderSearchPending(1);
-    setProviderSearchTotal(1);
+    setProviderResults([]);
+    setProviderTried({});
+    setProviderCacheHit(false);
+    setProviderRefreshing(false);
+    setMappedLoadError(null);
+    setProviderLoading(true);
     setProviderSearchStatuses({ [providerId]: 'pending' });
     setProviderSearchErrors({});
 
-    try {
-      const providerName = providerLabel(providerId);
-      const cached = api.peekProviderSearchCache(query, providerId);
-      const rankingTerms = buildProviderSearchTerms(data);
-      const trimmedQuery = query.trim();
-      if (
-        trimmedQuery &&
-        !rankingTerms.some((term) => normalizeSearchKey(term) === normalizeSearchKey(trimmedQuery))
-      ) {
-        rankingTerms.unshift(trimmedQuery);
-      }
-      if (cached) {
-        if (isStale()) return;
-        const rankedCached =
-          rankingTerms.length > 0 ? rankProviderResults(cached.results, rankingTerms) : cached.results;
-        setProviderResults(rankedCached);
-        setProviderCacheHit(true);
-        prefetchProviderDetails(providerId, rankedCached);
-        setProviderSearchStatuses({ [providerId]: 'success' });
-        setProviderSearchErrors({});
-        setProviderSearchPending(0);
-        if (rankedCached.length === 0) {
-          notify(`No matches found on ${providerName}.`, 'warning');
-        }
-        if (cached.stale) {
-          setProviderRefreshing(true);
-        }
-        setProviderLoading(false);
-        if (!cached.stale) {
-          return;
-        }
-      }
-
-      const results = await api.refreshProviderSearch(query, providerId);
-      if (isStale()) return;
-      const ranked = rankingTerms.length > 0 ? rankProviderResults(results, rankingTerms) : results;
-      applyProviderResults(ranked);
-      setProviderSearchStatuses({ [providerId]: 'success' });
-      setProviderSearchErrors({});
-      setProviderSearchPending(0);
-
-      if (ranked.length === 0) {
-        notify(`No matches found on ${providerName}.`, 'warning');
-      }
-    } catch (e) {
-      if (!isStale()) {
-        console.error(e);
-        const errorInfo = getProviderErrorInfo(e);
-        notify(`${providerLabel(providerId)}: ${errorInfo.message}`, 'error');
-        setProviderSearchStatuses({ [providerId]: 'failed' });
-        setProviderSearchErrors({ [providerId]: errorInfo });
-        setProviderSearchPending(0);
-      }
-    } finally {
-      if (!isStale()) {
-        setProviderLoading(false);
-        setProviderRefreshing(false);
-      }
+    const { results, tried, usedCache, aborted, failed, errorInfo } = await searchProviderByNames(
+      providerId,
+      terms,
+      controller.signal,
+    );
+    if (controller.signal.aborted || aborted || providerSearchTokenRef.current !== searchToken) {
+      return;
     }
+    setProviderResults(rankProviderResults(results, terms));
+    setProviderCacheHit(usedCache);
+    triedOn(providerId, tried);
+    setProviderSearchStatuses({ [providerId]: failed ? 'failed' : 'success' });
+    setProviderSearchErrors(errorInfo ? { [providerId]: errorInfo } : {});
+    setProviderLoading(false);
   };
 
-  const prefetchProviderDetails = (providerId: ProviderType, results: Series[]) => {
-    if (!results.length) return;
-    const candidates = results.slice(0, 2);
-    candidates.forEach((series) => {
-      const normalized = normalizeProviderInput(providerId, series.id);
-      api.getSeriesDetails(normalized, providerId).catch(() => {});
-    });
+  /** Asks one provider for the series, trying the given names in turn until one finds it. */
+  const searchProviderByNames = async (providerId: ProviderType, terms: string[], signal?: AbortSignal) => {
+    let usedCache = false;
+    const names = Array.from(new Set([...terms, ...buildProviderSearchTerms(data)]));
+    const outcome = await searchByNames(
+      async (term) => {
+        if (signal?.aborted) {
+          throw new DOMException('The operation was aborted.', 'AbortError');
+        }
+        const cached = api.peekProviderSearchCache(term, providerId);
+        if (cached) {
+          usedCache = usedCache || cached.results.length > 0;
+          return cached.results;
+        }
+        return api.searchProviderSeries(term, providerId, 1, { signal });
+      },
+      terms,
+      names,
+      signal,
+    );
+    const aborted = Boolean(signal?.aborted || outcome.aborted || isAbortError(outcome.error));
+    const failed = !aborted && Boolean(outcome.error) && outcome.tried.length === 0;
+    return {
+      results: outcome.results,
+      tried: outcome.tried,
+      usedCache,
+      aborted,
+      failed,
+      errorInfo: failed ? getProviderErrorInfo(outcome.error) : undefined,
+    };
   };
 
-  const prefetchProviderDetailsForResults = (results: Series[]) => {
-    if (!results.length) return;
-    const grouped = new Map<ProviderType, Series[]>();
-    results.forEach((series) => {
-      const providerId =
-        series.source && isProviderSource(series.source) ? series.source : selectedProvider;
-      if (!providerBaseUrl(providerId)) return;
-      const list = grouped.get(providerId) ?? [];
-      list.push(series);
-      grouped.set(providerId, list);
-    });
-    grouped.forEach((list, providerId) => prefetchProviderDetails(providerId, list));
-  };
-
-  const applyProviderResults = (results: Series[]) => {
-    setProviderResults(results);
-    setProviderCacheHit(false);
-    prefetchProviderDetailsForResults(results);
-  };
-
-  const fetchProviderResultsForQueries = async (
-    providerId: ProviderType,
-    queries: string[],
-  ): Promise<{
-    results: Series[];
-    usedCache: boolean;
-    refreshing: boolean;
-    failed: boolean;
-    errorInfo?: ProviderErrorInfo;
-  }> => {
-    const uniqueQueries = Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean)));
-    const searchTerms = uniqueQueries.slice(0, 3);
-    if (searchTerms.length === 0) {
-      return { results: [], usedCache: false, refreshing: false, failed: false };
-    }
-
-    const cachedEntries = searchTerms.map((term) => ({
-      term,
-      cache: api.peekProviderSearchCache(term, providerId),
+  const triedOn = (providerId: ProviderType, terms: string[]) =>
+    setProviderTried((previous) => ({
+      ...previous,
+      [providerId]: Array.from(new Set([...(previous[providerId] ?? []), ...terms])),
     }));
 
-    const merged = new Map<string, { series: Series; score: number }>();
-    const addResults = (results: Series[]) => {
-      results.forEach((series) => {
-        const score = scoreTitleMatch(series.title, searchTerms);
-        const existing = merged.get(series.id);
-        if (!existing || score > existing.score) {
-          merged.set(series.id, { series, score });
-        }
-      });
-    };
-
-    cachedEntries.forEach(({ cache }) => {
-      if (!cache?.results?.length) return;
-      addResults(cache.results);
-    });
-
-    let usedCache = merged.size > 0;
-    let refreshing = cachedEntries.some((entry) => entry.cache?.stale);
-    let errorInfo: ProviderErrorInfo | undefined;
-
-    const queriesToFetch = cachedEntries
-      .filter((entry) => !entry.cache || entry.cache.stale)
-      .map((entry) => entry.term);
-
-    let refreshFailures = 0;
-    let refreshSuccesses = 0;
-    if (queriesToFetch.length > 0) {
-      const resultsByQuery = await Promise.all(
-        queriesToFetch.map(async (query) => {
-          try {
-            const results = await api.refreshProviderSearch(query, providerId);
-            return { results, failed: false };
-          } catch (error) {
-            return { results: [] as Series[], failed: true, error };
-          }
-        }),
+  /** Goes through a series' other names on one provider, keeping what the others found. */
+  const tryOtherNames = async (providerId: ProviderType) => {
+    if (!data) return;
+    const token = providerSearchTokenRef.current;
+    tryOtherNamesAbortRef.current.get(providerId)?.abort();
+    const controller = new AbortController();
+    tryOtherNamesAbortRef.current.set(providerId, controller);
+    setProviderSearchStatuses((previous) => ({ ...previous, [providerId]: 'pending' }));
+    try {
+      const { results, tried, aborted, failed, errorInfo } = await searchProviderByNames(
+        providerId,
+        providerFallbackTerms(data),
+        controller.signal,
       );
-      resultsByQuery.forEach(({ results, failed, error }) => {
-        if (failed) {
-          refreshFailures += 1;
-          if (!errorInfo && error) {
-            errorInfo = getProviderErrorInfo(error);
-          }
-        } else {
-          refreshSuccesses += 1;
-        }
-        addResults(results);
+      if (controller.signal.aborted || aborted || providerSearchTokenRef.current !== token) {
+        return;
+      }
+      setProviderResults((previous) => {
+        const merged = new Map((previous ?? []).map((series) => [`${series.source}:${series.id}`, series]));
+        results.forEach((series) => merged.set(`${series.source}:${series.id}`, series));
+        return [...merged.values()];
       });
+      triedOn(providerId, tried);
+      setProviderSearchErrors((previous) => {
+        if (errorInfo) return { ...previous, [providerId]: errorInfo };
+        if (!previous[providerId]) return previous;
+        const { [providerId]: _, ...rest } = previous;
+        return rest;
+      });
+      setProviderSearchStatuses((previous) => ({ ...previous, [providerId]: failed ? 'failed' : 'success' }));
+    } finally {
+      if (tryOtherNamesAbortRef.current.get(providerId) === controller) {
+        tryOtherNamesAbortRef.current.delete(providerId);
+      }
     }
-
-    const ranked = Array.from(merged.values())
-      .sort((a, b) => b.score - a.score)
-      .map((entry) => entry.series);
-
-    if (ranked.length === 0 && usedCache) {
-      usedCache = false;
-      refreshing = false;
-    }
-
-    const failed = refreshFailures > 0 && refreshSuccesses === 0 && !usedCache;
-    return { results: ranked, usedCache, refreshing, failed, errorInfo };
   };
 
   const searchAllProviders = async (queries: string[]) => {
@@ -565,6 +596,13 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       .filter((providerId) => providerBaseUrl(providerId));
 
     const searchToken = ++providerSearchTokenRef.current;
+    if (providerSearchAbortRef.current) {
+      providerSearchAbortRef.current.abort();
+    }
+    tryOtherNamesAbortRef.current.forEach((ctrl) => ctrl.abort());
+    tryOtherNamesAbortRef.current.clear();
+    const controller = new AbortController();
+    providerSearchAbortRef.current = controller;
     const totalProviders = providers.length;
     const initialStatuses = providers.reduce(
       (acc, providerId) => {
@@ -577,16 +615,15 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setProviderLoading(true);
     setProviderRefreshing(false);
     setProviderCacheHit(false);
+    setMappedLoadError(null);
     setProviderResults([]);
     setShowProviderMenu(false);
     setProviderSearchScope('all');
-    setProviderSearchTotal(totalProviders);
-    setProviderSearchPending(totalProviders);
+    setProviderTried({});
     setProviderSearchStatuses(initialStatuses);
     setProviderSearchErrors({});
     if (totalProviders === 0) {
       setProviderLoading(false);
-      setProviderSearchPending(0);
       setProviderSearchStatuses({});
       setProviderSearchErrors({});
       return;
@@ -595,31 +632,27 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     const mergedResults = new Map<string, Series>();
     let hasCache = false;
 
+    let pending = totalProviders;
     const markProviderComplete = () => {
-      setProviderSearchPending((prev) => {
-        const next = Math.max(prev - 1, 0);
-        if (next < totalProviders) {
-          setProviderLoading(false);
-        }
-        if (next === 0) {
-          setProviderRefreshing(false);
-        } else {
-          setProviderRefreshing(true);
-        }
-        return next;
-      });
+      pending = Math.max(pending - 1, 0);
+      setProviderLoading(false);
+      setProviderRefreshing(pending > 0);
     };
 
     await Promise.allSettled(
       providers.map(async (providerId) => {
-        const { results, usedCache, failed, errorInfo } = await fetchProviderResultsForQueries(
+        const { results, tried, usedCache, aborted, failed, errorInfo } = await searchProviderByNames(
           providerId,
           queries,
+          controller.signal,
         );
 
-        if (providerSearchTokenRef.current !== searchToken) return;
+        if (controller.signal.aborted || aborted || providerSearchTokenRef.current !== searchToken) {
+          return;
+        }
         if (usedCache) hasCache = true;
 
+        triedOn(providerId, tried);
         const nextStatus: ProviderSearchStatus = failed ? 'failed' : 'success';
         statusByProvider[providerId] = nextStatus;
         setProviderSearchStatuses((prev) => ({
@@ -644,179 +677,100 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
 
         const mergedList = rankProviderResults(Array.from(mergedResults.values()), queries);
         setProviderResults(mergedList);
-        prefetchProviderDetailsForResults(mergedList);
         setProviderCacheHit(hasCache);
         markProviderComplete();
       }),
     );
 
-    if (providerSearchTokenRef.current === searchToken) {
-      setProviderCacheHit(hasCache);
-      setProviderLoading(false);
-      setProviderSearchPending(0);
-      setProviderRefreshing(false);
-      if (mergedResults.size === 0) {
-        const statuses = Object.values(statusByProvider);
-        const allFailed = statuses.length > 0 && statuses.every((status) => status === 'failed');
-        if (allFailed) {
-          notify('All providers failed to respond. Try again.', 'warning');
-        }
+    if (controller.signal.aborted || providerSearchTokenRef.current !== searchToken) return;
+    setProviderCacheHit(hasCache);
+    setProviderLoading(false);
+    setProviderRefreshing(false);
+    if (mergedResults.size === 0) {
+      const statuses = Object.values(statusByProvider);
+      const allFailed = statuses.length > 0 && statuses.every((status) => status === 'failed');
+      if (allFailed) {
+        notify('All providers failed to respond. Try again.', 'warning');
       }
     }
   };
 
   useEffect(() => {
     if (!data || dataSource !== 'AniList') return;
+    if (mappingResolvedForId !== data.id) return;
     if (activeProviderSeries?.chapters?.length) return;
+    if (mappedLoadError) return;
     if (providerResults !== null || providerLoading) return;
     if (autoProviderSearchRef.current === data.id) return;
 
     const terms = buildProviderSearchTerms(data);
-    const searchTerms = terms.length > 0 ? terms : data.title ? [data.title] : [];
+    const searchTerms = terms.length > 0 ? terms.slice(0, 1) : data.title ? [data.title] : [];
     if (searchTerms.length === 0) return;
 
     autoProviderSearchRef.current = data.id;
     searchAllProviders(searchTerms).catch(() => {});
-  }, [data?.id, dataSource, activeProviderSeries?.chapters?.length, providerResults, providerLoading]);
+  }, [
+    data?.id,
+    dataSource,
+    mappingResolvedForId,
+    activeProviderSeries?.chapters?.length,
+    mappedLoadError,
+    providerResults,
+    providerLoading,
+  ]);
 
-  useEffect(() => {
-    if (!data || dataSource !== 'AniList') return;
-    if (providerLoading || providerResults !== null) return;
-    const terms = buildProviderSearchTerms(data);
-    if (terms.length === 0) return;
-    api.prefetchProviderSearch(terms, selectedProvider);
-  }, [data?.id, selectedProvider]);
+  const cancelProviderSelection = () => {
+    providerSelectTokenRef.current += 1;
+    if (providerSelectAbortRef.current) {
+      providerSelectAbortRef.current.abort();
+      providerSelectAbortRef.current = null;
+    }
+    setLoadingSelection(null);
+    setProviderLoading(false);
+  };
 
-  const searchProviderWithFallback = async (providerId: ProviderType, queries: string[]) => {
-    if (!data) return;
+  const retryMappedProvider = async () => {
+    if (!data || !mappedLoadError) return;
+    const targetProvider = mappedLoadError.provider;
+    providerSelectAbortRef.current?.abort();
+    const controller = new AbortController();
+    providerSelectAbortRef.current = controller;
+    const selectToken = ++providerSelectTokenRef.current;
 
-    const searchToken = ++providerSearchTokenRef.current;
-    const isStale = () => providerSearchTokenRef.current !== searchToken;
+    setMappedLoadError(null);
+    setLoadingSelection({ id: data.id, provider: targetProvider });
     setProviderLoading(true);
-    setProviderRefreshing(false);
-    setProviderCacheHit(false);
-    setProviderResults(null);
-    setShowProviderMenu(false);
-    setSelectedProvider(providerId);
-    setProviderSearchScope('single');
-    setProviderSearchPending(0);
-    setProviderSearchTotal(0);
-    setProviderSearchStatuses({});
-
     try {
-      const uniqueQueries = Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean)));
-      const searchTerms = uniqueQueries.slice(0, 3);
-      const cachedEntries = searchTerms.map((term) => ({
-        term,
-        cache: api.peekProviderSearchCache(term, providerId),
-      }));
-
-      const cachedMerged = new Map<string, { series: Series; score: number }>();
-      cachedEntries.forEach(({ term, cache }) => {
-        if (!cache?.results?.length) return;
-        cache.results.forEach((series) => {
-          const score = scoreTitleMatch(series.title, searchTerms);
-          const existing = cachedMerged.get(series.id);
-          if (!existing || score > existing.score) {
-            cachedMerged.set(series.id, { series, score });
-          }
-        });
+      const details = await api.getMappedProviderDetails(data.id, targetProvider, {
+        signal: controller.signal,
       });
-
-      const cachedRanked = Array.from(cachedMerged.values())
-        .sort((a, b) => b.score - a.score)
-        .map((entry) => entry.series);
-
-      if (cachedRanked.length > 0) {
-        if (isStale()) return;
-        setProviderResults(cachedRanked);
-        setProviderCacheHit(true);
-        prefetchProviderDetails(providerId, cachedRanked);
-        setProviderLoading(false);
-        if (cachedEntries.some((entry) => entry.cache?.stale)) {
-          setProviderRefreshing(true);
-        } else {
-          if (searchTerms.length > 1) {
-            notify(`Found matches using ${searchTerms.slice(0, 2).join(' / ')}.`, 'success');
-          }
-          return;
-        }
-      }
-
-      const queriesToFetch = cachedEntries
-        .filter((entry) => !entry.cache || entry.cache.stale)
-        .map((entry) => entry.term);
-
-      let errorInfo: ProviderErrorInfo | undefined;
-      const resultsByQuery = await Promise.all(
-        queriesToFetch.map(async (query) => {
-          try {
-            const results = await api.refreshProviderSearch(query, providerId);
-            return { query, results, failed: false };
-          } catch (error) {
-            return { query, results: [] as Series[], failed: true, error };
-          }
-        }),
-      );
-
-      resultsByQuery.forEach((entry) => {
-        if (entry.failed && entry.error && !errorInfo) {
-          errorInfo = getProviderErrorInfo(entry.error);
-        }
-      });
-
-      if (isStale()) return;
-      const merged = new Map<string, { series: Series; score: number }>();
-      for (const { results } of resultsByQuery) {
-        results.forEach((series) => {
-          const score = scoreTitleMatch(series.title, searchTerms);
-          const existing = merged.get(series.id);
-          if (!existing || score > existing.score) {
-            merged.set(series.id, { series, score });
-          }
+      if (controller.signal.aborted || providerSelectTokenRef.current !== selectToken) return;
+      if (!details.chapters || details.chapters.length === 0) {
+        setMappedLoadError({
+          provider: targetProvider,
+          message: `No chapters were returned by ${providerLabel(targetProvider)}.`,
         });
-      }
-      cachedEntries.forEach(({ cache }) => {
-        if (!cache?.results?.length) return;
-        cache.results.forEach((series) => {
-          const score = scoreTitleMatch(series.title, searchTerms);
-          const existing = merged.get(series.id);
-          if (!existing || score > existing.score) {
-            merged.set(series.id, { series, score });
-          }
-        });
-      });
-
-      const ranked = Array.from(merged.values())
-        .sort((a, b) => b.score - a.score)
-        .map((entry) => entry.series);
-
-      if (ranked.length === 0) {
-        if (!isStale()) {
-          setProviderResults([]);
-          if (errorInfo) {
-            notify(`${providerLabel(providerId)}: ${errorInfo.message}`, 'error');
-          } else {
-            notify(`No matches found on ${providerLabel(providerId)}.`, 'warning');
-          }
-        }
         return;
       }
-
-      applyProviderResults(ranked);
-      if (searchTerms.length > 1) {
-        notify(`Found matches using ${searchTerms.slice(0, 2).join(' / ')}.`, 'success');
+      queryClient.setQueryData(['details-provider-series', seriesId], details);
+      setActiveProviderSeries(details);
+      setProviderResults(null);
+      setMappedLoadError(null);
+    } catch (err) {
+      if (controller.signal.aborted || providerSelectTokenRef.current !== selectToken || isAbortError(err)) {
+        return;
       }
-    } catch (e) {
-      if (!isStale()) {
-        console.error(e);
-        const errorInfo = getProviderErrorInfo(e);
-        notify(`${providerLabel(providerId)}: ${errorInfo.message}`, 'error');
-      }
+      setMappedLoadError({
+        provider: targetProvider,
+        message: getProviderErrorInfo(err).message,
+      });
     } finally {
-      if (!isStale()) {
+      if (providerSelectTokenRef.current === selectToken) {
+        if (providerSelectAbortRef.current === controller) {
+          providerSelectAbortRef.current = null;
+        }
+        setLoadingSelection(null);
         setProviderLoading(false);
-        setProviderRefreshing(false);
       }
     }
   };
@@ -825,67 +779,105 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     if (!data) return;
     setShowProviderMenu(false);
     setProviderSearchScope('single');
-    setProviderSearchPending(0);
-    setProviderSearchTotal(0);
     setProviderSearchStatuses({});
+    setMappedLoadError(null);
     if (!showProviderRemap) {
       if (activeProviderSeries?.chapters?.length) {
         notify('Provider already linked.', 'info');
         return;
       }
+      providerSelectAbortRef.current?.abort();
+      const controller = new AbortController();
+      providerSelectAbortRef.current = controller;
+      const selectToken = ++providerSelectTokenRef.current;
       try {
         setProviderLoading(true);
         setProviderResults(null);
         setSelectedProvider(providerId);
-        const mapped = await api.getMappedProviderDetails(data.id, providerId);
+        const mapped = await api.getMappedProviderDetails(data.id, providerId, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || providerSelectTokenRef.current !== selectToken) return;
         if (mapped?.chapters?.length) {
           setActiveProviderSeries(mapped);
           setProviderResults(null);
           notify('Using existing provider mapping.', 'success');
           return;
         }
-      } catch {
+      } catch (err) {
+        if (controller.signal.aborted || providerSelectTokenRef.current !== selectToken || isAbortError(err)) {
+          return;
+        }
         // No mapping found; continue with search.
       } finally {
-        setProviderLoading(false);
+        if (providerSelectTokenRef.current === selectToken) {
+          if (providerSelectAbortRef.current === controller) {
+            providerSelectAbortRef.current = null;
+          }
+          setProviderLoading(false);
+        }
       }
     }
-    const terms = buildProviderSearchTerms(data);
-    if (terms.length <= 1) {
-      await searchProvider(providerId, data.title);
-      return;
-    }
-    await searchProviderWithFallback(providerId, terms);
+    const terms = providerFallbackTerms(data);
+    await searchOneProvider(providerId, terms.length > 0 ? terms : [data.title]);
   };
 
   const handleSearchAllProviders = async () => {
     if (!data) return;
     setShowProviderMenu(false);
-    const terms = buildProviderSearchTerms(data);
-    if (terms.length === 0) {
-      await searchAllProviders([data.title]);
-      return;
-    }
-    await searchAllProviders(terms);
+    const terms = providerFallbackTerms(data);
+    await searchAllProviders(terms.length > 0 ? terms : [data.title]);
   };
 
   const handleSelectProviderSeries = async (id: string, providerId: ProviderType = selectedProvider) => {
     if (providerId !== selectedProvider) {
       setSelectedProvider(providerId);
     }
+
+    // Stop any trailing searches immediately so they cannot overwrite results or keep polling alive.
+    providerSearchTokenRef.current += 1;
+    if (providerSearchAbortRef.current) {
+      providerSearchAbortRef.current.abort();
+      providerSearchAbortRef.current = null;
+    }
+    tryOtherNamesAbortRef.current.forEach((ctrl) => ctrl.abort());
+    tryOtherNamesAbortRef.current.clear();
+    setProviderRefreshing(false);
+
+    providerSelectAbortRef.current?.abort();
+    const controller = new AbortController();
+    providerSelectAbortRef.current = controller;
+    const selectToken = ++providerSelectTokenRef.current;
+
+    setLoadingSelection({ id, provider: providerId });
     setProviderLoading(true);
+    setMappedLoadError(null);
     const normalizedId = normalizeProviderInput(providerId, id);
     try {
-      const details = await api.getSeriesDetails(normalizedId, providerId);
+      const details = await api.getSeriesDetails(normalizedId, providerId, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || providerSelectTokenRef.current !== selectToken) return;
+
+      if (!details.chapters || details.chapters.length === 0) {
+        notify(
+          `No chapters were found on ${providerLabel(providerId)}. Try another provider or retry.`,
+          'warning',
+        );
+        return;
+      }
+
+      queryClient.setQueryData(['details-provider-series', seriesId], details);
       setActiveProviderSeries(details);
       setProviderResults(null); // Clear list to show chapters
+      setMappedLoadError(null);
 
       const isProviderSwap =
         data?.source === 'AniList' &&
         previousProviderSeries &&
         previousProviderSeries.id !== details.id;
 
-      if (user && data?.source === 'AniList' && isProviderSwap) {
+      if (data?.source === 'AniList' && isProviderSwap) {
         const localProgress = getLocalProgress(previousProviderSeries?.id ?? details.id);
         const remoteProgress = data.mediaListEntry?.progress ?? null;
         setReconcileChoice('higher');
@@ -900,11 +892,13 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
           localProgress,
           remoteProgress,
         });
-        setProviderLoading(false);
         return;
       }
 
-      if (user && data?.source === 'AniList') {
+      setShowProviderRemap(false);
+      setPreviousProviderSeries(null);
+
+      if (data?.source === 'AniList') {
         try {
           await api.mapProviderSeries(
             data.id,
@@ -917,7 +911,9 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
             },
             details.providerMangaId,
             providerId,
+            { signal: controller.signal },
           );
+          if (controller.signal.aborted || providerSelectTokenRef.current !== selectToken) return;
           history.attachAnilistId({
             providerSeriesId: normalizedId,
             title: data.title,
@@ -937,17 +933,27 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
           ) {
             await anilistApi.updateProgress(parseInt(data.id, 10), Math.floor(localProgress));
           }
-          setShowProviderRemap(false);
-          setPreviousProviderSeries(null);
         } catch (e) {
+          if (controller.signal.aborted || providerSelectTokenRef.current !== selectToken || isAbortError(e)) {
+            return;
+          }
           console.warn('Failed to persist provider mapping', e);
         }
       }
     } catch (e) {
+      if (controller.signal.aborted || providerSelectTokenRef.current !== selectToken || isAbortError(e)) {
+        return;
+      }
       console.error(e);
       notify("Failed to load chapters.", 'error');
     } finally {
-      setProviderLoading(false);
+      if (providerSelectTokenRef.current === selectToken) {
+        if (providerSelectAbortRef.current === controller) {
+          providerSelectAbortRef.current = null;
+        }
+        setLoadingSelection(null);
+        setProviderLoading(false);
+      }
     }
   };
 
@@ -960,7 +966,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       await searchAllProviders([manualQuery.trim()]);
       return;
     }
-    await searchProvider(selectedProvider, manualQuery.trim());
+    await searchOneProvider(selectedProvider, [manualQuery.trim()]);
   };
 
   const handleManualUrlMap = async () => {
@@ -1004,10 +1010,6 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   };
 
   const handleLinkAniList = async (anilistId: string, series?: Series) => {
-    if (!user) {
-      notify('Login to link AniList entries.', 'warning');
-      return;
-    }
     if (!data) return;
 
     const providerId = activeProviderSeries?.id || data.id;
@@ -1087,7 +1089,6 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
         : NaN;
       const remoteProgress = data.mediaListEntry?.progress ?? 0;
       if (
-        user &&
         !Number.isNaN(localProgress) &&
         localProgress > 0 &&
         localProgress > remoteProgress
@@ -1232,7 +1233,6 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   };
 
   const resolveRemoteProgress = async (anilistId: string) => {
-    if (!user) return null;
     if (data?.source === 'AniList' && data.id === anilistId) {
       return data.mediaListEntry?.progress ?? null;
     }
@@ -1247,14 +1247,18 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
 
   const startProviderRemap = () => {
     if (!data) return;
+    cancelProviderSelection();
+    setMappedLoadError(null);
     if (activeProviderSeries) {
       setPreviousProviderSeries(activeProviderSeries);
     }
     setShowProviderRemap(true);
-    setProviderResults([]);
+    setProviderSearchScope('all');
     setManualQuery('');
     setManualProviderUrl('');
     setShowProviderMenu(false);
+    const terms = providerFallbackTerms(data);
+    void searchAllProviders(terms.length > 0 ? terms : [data.title]);
   };
 
   const cancelProviderRemap = () => {
@@ -1268,7 +1272,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setManualProviderUrl('');
   };
 
-  const navigateToReader = (chapter: Chapter) => {
+  const navigateToReader = (chapter: Chapter, downloadIdOverride?: number) => {
     if (!activeProviderSeries) return;
 
     // We preserve the main view seriesId for back navigation.
@@ -1278,6 +1282,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     
     // Attempt to parse chapter number
     const chapterNum = parseFloat(chapter.number.replace(/[^0-9.]/g, ''));
+    const resolvedDownloadId =
+      downloadIdOverride ?? downloadedChaptersByNumber[chapter.number]?.id;
 
     onNavigate('reader', {
       chapterId: chapter.id,
@@ -1285,6 +1291,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       anilistId: isAniListSource ? data?.id : linkedAnilistId,
       providerSeriesId: activeProviderSeries.id,
       providerMangaId: activeProviderSeries.providerMangaId,
+      downloadId: resolvedDownloadId,
       chapterNumber: !isNaN(chapterNum) ? chapterNum : undefined,
       chapters: activeProviderSeries.chapters, // Pass the full chapter list for navigation
       seriesTitle: data?.title,
@@ -1297,7 +1304,15 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   const resumeChapter = useMemo(() => {
     if (!activeProviderSeries) return null;
 
-    if (historyMatch) {
+    const progress = data?.mediaListEntry?.progress;
+    const remoteProgress = typeof progress === 'number' && progress > 0 ? progress : 0;
+    const localProgress = historyMatch?.chapterNumber
+      ? parseChapterNumber(historyMatch.chapterNumber)
+      : null;
+
+    // Cross-device sync: if AniList progress is strictly ahead of device-local history,
+    // resume from AniList instead of stale local storage.
+    if (historyMatch && (remoteProgress === 0 || (localProgress !== null && localProgress >= remoteProgress))) {
       const byId = activeProviderSeries.chapters.find(ch => ch.id === historyMatch.chapterId);
       if (byId) return byId;
       const byNumber = activeProviderSeries.chapters.find(
@@ -1306,15 +1321,14 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       if (byNumber) return byNumber;
     }
 
-    const progress = data?.mediaListEntry?.progress;
-    if (typeof progress === 'number' && progress > 0) {
-      const target = progress + 1;
+    if (remoteProgress > 0) {
+      const target = remoteProgress + 1;
       const byNext = activeProviderSeries.chapters.find(
         ch => parseFloat(ch.number) === target,
       );
       if (byNext) return byNext;
       const byCurrent = activeProviderSeries.chapters.find(
-        ch => parseFloat(ch.number) === progress,
+        ch => parseFloat(ch.number) === remoteProgress,
       );
       return byCurrent || null;
     }
@@ -1387,8 +1401,13 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       readChapters: ids,
     });
 
-    if (user && anilistId && targetProgress !== null) {
+    if (anilistId && targetProgress !== null) {
       await anilistApi.updateProgress(parseInt(anilistId, 10), Math.floor(targetProgress));
+      void queryClient.invalidateQueries({ queryKey: ['library'] });
+      void queryClient.invalidateQueries({ queryKey: ['reading-list'] });
+      void queryClient.invalidateQueries({ queryKey: ['user-stats'] });
+      void queryClient.invalidateQueries({ queryKey: ['anilist-activity'] });
+      void queryClient.invalidateQueries({ queryKey: ['anilist-media', seriesId] });
     }
 
     notify(messageOverride ?? `Marked up to chapter ${chapter.number} as read.`, 'success');
@@ -1442,15 +1461,20 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
         seriesImage: data.image,
         chapterId: targetChapter?.id || ids[ids.length - 1],
         chapterNumber: targetChapter?.number || rangeEnd,
-        chapterTitle: targetChapter?.title,
+        chapterTitle: targetChapter?.title ?? '',
         source: activeProviderSeries.source || selectedProvider,
         readChapters: Array.from(merged),
       });
 
-      if (user && anilistId) {
+      if (anilistId) {
         const existingProgress = data.mediaListEntry?.progress ?? 0;
         const updatedProgress = Math.max(existingProgress, Math.floor(to));
         await anilistApi.updateProgress(parseInt(anilistId, 10), updatedProgress);
+        void queryClient.invalidateQueries({ queryKey: ['library'] });
+        void queryClient.invalidateQueries({ queryKey: ['reading-list'] });
+        void queryClient.invalidateQueries({ queryKey: ['user-stats'] });
+        void queryClient.invalidateQueries({ queryKey: ['anilist-activity'] });
+        void queryClient.invalidateQueries({ queryKey: ['anilist-media', seriesId] });
       }
 
       notify(`Marked chapters ${from} - ${to} as read.`, 'success');
@@ -1481,7 +1505,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     notify('Read history cleared.', 'success');
   };
 
-  const handleDownloadChapter = async (chapter: Chapter) => {
+  const handleDownloadChapter = async (chapter: Chapter, options?: { force?: boolean }) => {
     if (!activeProviderSeries) return;
     setQueuedChapterIds((prev) => new Set(prev).add(chapter.id));
     const downloadProvider = isProviderSource(activeProviderSeries.source)
@@ -1502,9 +1526,11 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
         seriesChapters: activeProviderSeries.chapters?.length
           ? String(activeProviderSeries.chapters.length)
           : undefined,
+        force: options?.force,
       });
-      if (job.status === 'completed' || job.status === 'queued') {
-        await refreshDownloadedChapters(activeProviderSeries.providerMangaId);
+      await refreshQueue();
+      if (job.status === 'completed') {
+        await refreshDownloadedChapters(activeProviderSeries.providerMangaId ?? job.providerMangaId);
       }
       notify(
         job.status === 'completed'
@@ -1526,10 +1552,53 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     }
   };
 
-  const handleOpenDownload = (chapterNumber: string) => {
-    const downloadId = downloadedChaptersByNumber[chapterNumber];
-    if (!downloadId) return;
-    window.open(api.getDownloadFileUrl(downloadId), '_blank', 'noopener');
+  const handleSavePdf = async (downloadId: number, chapter?: DownloadedChapter) => {
+    const desktopDownloads = desktopApi as typeof desktopApi & {
+      revealDownloadFile?: (pathOrId: string | number) => Promise<void>;
+    };
+    if (desktopApi.isAvailable && typeof desktopDownloads.revealDownloadFile === 'function') {
+      const target = chapter?.relativePath || chapter?.filePath || String(downloadId);
+      try {
+        await desktopDownloads.revealDownloadFile(target);
+        return;
+      } catch (error) {
+        notify(error instanceof Error ? error.message : 'Failed to open downloaded file', 'error');
+        return;
+      }
+    }
+    try {
+      const { ticket } = await api.createDownloadTicket(downloadId);
+      await openExternal(api.buildDownloadFileUrl(downloadId, ticket, { download: true }));
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Failed to export PDF', 'error');
+    }
+  };
+
+  const handleDeleteDownloadedChapter = async (downloadId: number) => {
+    setDeletingDownloadId(downloadId);
+    try {
+      await api.deleteDownloadedChapter(downloadId);
+      await queryClient.invalidateQueries({ queryKey: ['downloaded-chapters'] });
+      await queryClient.invalidateQueries({ queryKey: ['offline-library'] });
+      await queryClient.invalidateQueries({ queryKey: ['downloaded-series'] });
+      notify('Deleted downloaded chapter.', 'success');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Failed to delete downloaded chapter', 'error');
+    } finally {
+      setDeletingDownloadId((prev) => (prev === downloadId ? null : prev));
+    }
+  };
+
+  const handleCancelDownloadJob = async (jobId: string) => {
+    setCancelingJobId(jobId);
+    try {
+      await cancelJob(jobId);
+      notify('Download canceled.', 'info');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Failed to cancel download', 'error');
+    } finally {
+      setCancelingJobId((prev) => (prev === jobId ? null : prev));
+    }
   };
 
   const toggleChapterSelection = (chapterId: string) => {
@@ -1597,6 +1666,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       }
     }
 
+    await refreshQueue();
     await refreshDownloadedChapters(activeProviderSeries.providerMangaId);
     setBatchDownloading(false);
     setSelectedChapterIds(new Set());
@@ -1614,11 +1684,6 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   };
 
   const handleStatusUpdate = async (status: string) => {
-    if (!user) {
-        notify("Login in to proceed to manage your library.", 'error');
-        return;
-    }
-    
     if (!data) return;
 
     setUpdatingStatus(true);
@@ -1627,13 +1692,18 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
        const success = await anilistApi.updateStatus(parseInt(data.id), status);
        if (success) {
          setUserStatus(status);
+         void queryClient.invalidateQueries({ queryKey: ['library'] });
+         void queryClient.invalidateQueries({ queryKey: ['reading-list'] });
+         void queryClient.invalidateQueries({ queryKey: ['user-stats'] });
+         void queryClient.invalidateQueries({ queryKey: ['anilist-activity'] });
+         void queryClient.invalidateQueries({ queryKey: ['anilist-media', seriesId] });
          notify(`Added to ${STATUS_LABELS[status]} list`, 'success');
        } else {
          notify("Failed to update status. Please try again.", 'error');
        }
     } catch (e) {
        console.error(e);
-       notify("An error occurred while communicating with AniList.", 'error');
+       notify("Your library could not be updated. Try again.", 'error');
     } finally {
        setUpdatingStatus(false);
     }
@@ -1698,33 +1768,48 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     }
     return [];
   }, [providerSearchScope, selectedProvider]);
-  const providerStatusList = useMemo(() => {
-    return activeProviderIds.map((providerId) => ({
-      id: providerId,
-      label: providerShortLabel(providerId),
-      status: providerSearchStatuses[providerId] ?? 'pending',
-      error: providerSearchErrors[providerId],
-    }));
-  }, [activeProviderIds, providerSearchErrors, providerSearchStatuses]);
-  const providerStatusValues = providerStatusList.map((provider) => provider.status);
-  const providerSearchAllDone =
-    providerSearchScope === 'all' &&
-    providerStatusValues.length > 0 &&
-    providerStatusValues.every((status) => status !== 'pending');
-  const providerSearchAllFailed =
-    providerSearchScope === 'all' &&
-    providerStatusValues.length > 0 &&
-    providerStatusValues.every((status) => status === 'failed');
-  const providerFailureSummary = useMemo(
-    () =>
-      providerStatusList.filter((provider) => provider.status === 'failed' && provider.error),
-    [providerStatusList],
-  );
+  const providerNames = useMemo(() => buildProviderSearchTerms(data), [data]);
+  const fallbackTerms = useMemo(() => providerFallbackTerms(data), [data]);
 
-  if (loading || !data) {
+  if (loading) {
+    const cover = knownCover(seriesId);
+    // Nested exactly like the loaded page below, so the cover stays one element throughout.
+    // Replacing it would cancel its flight from the previous page (lib/cover-travel.ts).
     return (
-      <div className="min-h-[100dvh] min-h-app flex items-center justify-center">
-        <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+      <div className="min-h-app relative pb-20" aria-busy="true">
+        {null}
+
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8">
+          <div className="flex flex-col md:flex-row gap-10 items-start">
+            <div className={`mx-auto aspect-[2/3] w-48 flex-shrink-0 sm:w-64 md:mx-0 ${cover ? '' : 'skeleton'}`}>
+              {cover && <img src={cover.image} alt="" decoding="async" data-cover={seriesId} className="book h-full w-full object-cover" />}
+            </div>
+
+            <div className="flex min-w-0 flex-1 flex-col gap-6 pt-1">
+              <div className="text-center md:text-left">
+                {cover && <h1 className="title text-4xl sm:text-6xl">{cover.title}</h1>}
+                <p className="arrive-late mt-4 text-[0.9375rem] text-gray-400">Loading...</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="min-h-app flex flex-col items-center justify-center gap-4 px-6 text-center">
+        <h2 className="text-xl font-bold text-white">Series details unavailable</h2>
+        <p className="text-sm text-gray-400">
+          Could not load details for this series. Please check your connection and try again.
+        </p>
+        <button
+          onClick={onBack}
+          className="btn btn-quiet"
+        >
+          Go Back
+        </button>
       </div>
     );
   }
@@ -1741,7 +1826,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
       : selectedProvider === Providers.MangaGG
         ? 'comic'
         : selectedProvider === Providers.MangaFire
-          ? 'manga'
+          ? 'title'
         : 'series';
   const providerUrlHint =
     providerSearchScope === 'all'
@@ -1787,137 +1872,77 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
   };
 
   return (
-    <div className="min-h-[100dvh] min-h-app bg-background relative pb-20">
-      {/* Dynamic Background with Fade In */}
-      <motion.div 
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 1 }}
-        className="absolute top-0 left-0 w-full h-[60vh] overflow-hidden z-0 mask-gradient-b"
-      >
-        <img 
-          src={data.bannerImage || data.image} 
-          className="w-full h-full object-cover blur-3xl opacity-30 scale-110" 
-          alt="bg" 
-          loading="lazy"
-        />
-        <div className="absolute inset-0 bg-gradient-to-b from-background/20 to-background" />
-      </motion.div>
+    <div className="min-h-app relative pb-20">
+      {data.bannerImage && (
+        <div aria-hidden className="arrive mask-gradient-b absolute left-0 top-0 h-[340px] w-full overflow-hidden">
+          <img src={data.bannerImage} decoding="async" className="h-full w-full object-cover opacity-25" alt="" />
+        </div>
+      )}
 
       <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8">
-        <motion.button 
-          initial={{ x: -20, opacity: 0 }}
-          animate={{ x: 0, opacity: 1 }}
-          transition={{ delay: 0.2 }}
-          onClick={onBack}
-          className="mb-8 flex items-center gap-2.5 text-gray-300 hover:text-white transition-colors bg-black/40 hover:bg-black/60 px-6 py-3 rounded-full backdrop-blur-md font-bold text-base border border-white/5"
-        >
-          <ChevronLeft className="w-5 h-5" />
-          <span>Back</span>
-        </motion.button>
-
         <div className="flex flex-col md:flex-row gap-10 items-start">
-          {/* Cover Image with pop-in */}
-          <motion.div 
-            initial={{ scale: 0.9, opacity: 0, y: 30 }}
-            animate={{ scale: 1, opacity: 1, y: 0 }}
-            transition={{ delay: 0.3, type: "spring", stiffness: 100 }}
-            className="w-56 sm:w-72 flex-shrink-0 mx-auto md:mx-0 rounded-2xl overflow-hidden shadow-2xl shadow-black/50 border border-white/5 ring-1 ring-white/10 relative"
-          >
-            <img 
-              src={data.image} 
-              alt={data.title} 
-              className="w-full h-auto object-cover" 
-              loading="lazy"
-            />
-          </motion.div>
+          <div className="mx-auto aspect-[2/3] w-48 flex-shrink-0 sm:w-64 md:mx-0">
+            <img src={data.image} alt={`Cover of ${data.title}`} decoding="async" data-cover={seriesId} className="book h-full w-full object-cover" />
+          </div>
 
-          {/* Info with stagger */}
-          <motion.div 
-            className="flex-1 space-y-8"
-            initial="hidden"
-            animate="visible"
-            variants={{
-              hidden: { opacity: 0 },
-              visible: { opacity: 1, transition: { staggerChildren: 0.1, delayChildren: 0.4 } }
-            }}
-          >
-            <motion.div variants={{ hidden: { y: 20, opacity: 0 }, visible: { y: 0, opacity: 1 } }} className="space-y-4 text-center md:text-left">
-              <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-                  <h1 className="text-4xl sm:text-6xl font-extrabold text-white leading-[1.1] tracking-tight">{data.title}</h1>
-              </div>
-              
-              <div className="flex flex-wrap items-center justify-center md:justify-start gap-4 text-base font-medium text-gray-400">
-                <span className="flex items-center gap-1.5 text-yellow-400 bg-yellow-400/10 px-3 py-1 rounded-lg">
-                  <StarIcon className="w-4 h-4" fill />
-                  <span className="font-bold">{data.rating}</span>
+          <div className="flex min-w-0 flex-1 flex-col gap-6 pt-1">
+            <div className="text-center md:text-left">
+              <h1 className="title text-4xl sm:text-6xl">{data.title}</h1>
+              <p key="facts" className="arrive mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[0.9375rem] text-gray-300 md:justify-start">
+                <span className="flex items-center gap-1.5 font-semibold text-white">
+                  <StarIcon className="h-4 w-4" fill />
+                  {data.rating}
                 </span>
-                {!(isProviderSource(dataSource) && data.status?.toLowerCase() === 'unknown') && (
-                  <span className="px-3 py-1 rounded-lg bg-surfaceHighlight text-white border border-white/5">
-                    {data.status}
-                  </span>
-                )}
-                <span className="text-gray-300">{data.author}</span>
-                <span className={`px-3 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wide border ${isAniListSource ? 'bg-blue-500/10 border-blue-500/20 text-blue-400' : 'bg-green-500/10 border-green-500/20 text-green-400'}`}>
-                  {isAniListSource ? 'AniList' : providerBadge}
-                </span>
-              </div>
-            </motion.div>
+                {!(isProviderSource(dataSource) && data.status?.toLowerCase() === 'unknown') && <span>{statusLabel}</span>}
+                <span>{data.author}</span>
+                <span className="text-gray-500">{isAniListSource ? 'AniList' : providerBadge}</span>
+              </p>
+              <p className="arrive mt-2 text-[0.9375rem] text-gray-400">{data.genres.join(', ')}</p>
+            </div>
 
-            <motion.div variants={{ hidden: { y: 20, opacity: 0 }, visible: { y: 0, opacity: 1 } }} className="flex flex-wrap gap-2.5 justify-center md:justify-start">
-              {data.genres.map(g => (
-                <span key={g} className="px-4 py-1.5 rounded-full text-sm font-semibold bg-primary/10 text-primary border border-primary/20 hover:bg-primary/20 transition-colors">
-                  {g}
-                </span>
-              ))}
-            </motion.div>
-
-            <motion.p variants={{ hidden: { y: 20, opacity: 0 }, visible: { y: 0, opacity: 1 } }} className="text-gray-300 leading-relaxed text-base sm:text-lg max-w-4xl whitespace-pre-line font-medium">
-              {data.description}
-            </motion.p>
+            {/* Ordered last, so the reading buttons stay in view. */}
+            <div className="arrive order-last max-w-3xl">
+              <p className={`whitespace-pre-line text-[0.9375rem] leading-7 text-gray-300 ${descriptionOpen ? '' : 'line-clamp-4'}`}>
+                {data.description}
+              </p>
+              {data.description.length > 260 && (
+                <button
+                  type="button"
+                  onClick={() => setDescriptionOpen((open) => !open)}
+                  className="mt-2 text-sm font-semibold text-white underline underline-offset-4"
+                >
+                  {descriptionOpen ? 'Show less' : 'Read more'}
+                </button>
+              )}
+            </div>
 
             {/* Primary Actions Area */}
-            <motion.div variants={{ hidden: { y: 20, opacity: 0 }, visible: { y: 0, opacity: 1 } }} className="flex flex-col gap-5 pt-4 items-center xl:items-start border-t border-white/5 mt-6">
+            <div className="arrive flex flex-col gap-4 items-center md:items-start">
               {showChapters && resumeChapter && (
-                <div className="w-full max-w-xl">
-                  <div className="text-[11px] font-bold uppercase tracking-widest text-primary/70 mb-2">
-                    Continue Reading
-                  </div>
-                  <button
-                    onClick={() => navigateToReader(resumeChapter)}
-                    className="w-full px-7 py-4 bg-primary/90 hover:bg-primary text-onPrimary rounded-2xl shadow-lg shadow-primary/30 transition-all transform hover:scale-[1.01] active:scale-95 text-left border border-primary/40"
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-xl font-black leading-tight">
-                        {historyMatch ? 'Resume' : 'Continue'}
-                      </span>
-                      <span className="text-[11px] font-semibold text-black/70 bg-black/10 px-2 py-0.5 rounded-full">
-                        Ch {resumeChapter.number}
-                      </span>
-                    </div>
-                    {historyMatch?.timestamp ? (
-                      <div className="text-xs font-semibold text-black/70 mt-1">
-                        Last read {formatTimeAgo(historyMatch.timestamp)}
-                      </div>
-                    ) : data?.mediaListEntry?.progress ? (
-                      <div className="text-xs font-semibold text-black/70 mt-1">From AniList</div>
-                    ) : null}
+                <div>
+                  <button type="button" onClick={() => navigateToReader(resumeChapter)} className="btn btn-primary h-12 px-6 text-base">
+                    {historyMatch ? 'Resume' : 'Continue'} chapter {resumeChapter.number}
                   </button>
+                  {(historyMatch?.timestamp || data?.mediaListEntry?.progress) && (
+                    <p className="mt-2 text-sm text-gray-500">
+                      {historyMatch?.timestamp ? `Last read ${formatTimeAgo(historyMatch.timestamp)}` : (user ? 'From your AniList progress' : 'From your library')}
+                    </p>
+                  )}
                 </div>
               )}
 
-              <div className="flex flex-wrap justify-center xl:justify-start gap-4 w-full">
+              <div className="flex flex-wrap justify-center md:justify-start gap-3 w-full">
                   {showChapters ? (
                     <>
                       <button 
                         onClick={() => navigateToReader(activeProviderSeries!.chapters[activeProviderSeries!.chapters.length - 1])}
-                        className="min-w-[160px] px-6 py-3 bg-primary hover:bg-primaryHover text-onPrimary font-bold text-base rounded-xl shadow-lg shadow-primary/25 transition-all transform hover:scale-[1.02] active:scale-95 whitespace-nowrap"
+                        className="btn btn-quiet min-w-[140px]"
                       >
                         Read First
                       </button>
                       <button 
                         onClick={() => navigateToReader(activeProviderSeries!.chapters[0])}
-                        className="min-w-[160px] px-6 py-3 bg-surfaceHighlight hover:bg-white/10 text-white font-bold text-base rounded-xl border border-white/10 transition-all hover:border-white/20 whitespace-nowrap"
+                        className="btn btn-quiet min-w-[140px]"
                       >
                         Read Latest
                       </button>
@@ -1926,7 +1951,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                     <div className="flex flex-wrap gap-3 w-full md:w-auto">
                       <button 
                         onClick={handleSearchAllProviders}
-                        className="flex-1 md:flex-none min-w-[200px] h-[54px] px-7 bg-primary hover:bg-primaryHover text-onPrimary font-bold text-base rounded-xl shadow-lg shadow-primary/25 transition-all flex items-center justify-center gap-3"
+                        className="btn btn-primary flex-1 md:flex-none min-w-[200px] h-12"
                       >
                         {providerLoading && providerSearchScope === 'all' ? (
                           <span className="animate-spin w-5 h-5 border-2 border-black/40 border-t-black rounded-full" />
@@ -1938,14 +1963,14 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                       <div className="relative flex-1 md:flex-none min-w-[200px]">
                         <button 
                           onClick={() => setShowProviderMenu(!showProviderMenu)}
-                          className="w-full h-[54px] px-6 bg-surfaceHighlight hover:bg-white/10 border border-white/10 text-white font-semibold text-sm rounded-xl transition-all flex items-center justify-center gap-2"
+                          className="btn btn-quiet w-full h-12"
                         >
                           <span>Choose Provider</span>
                           <ChevronDown className={`w-4 h-4 transition-transform ${showProviderMenu ? 'rotate-180' : ''}`} />
                         </button>
 
                         {showProviderMenu && (
-                          <div className="absolute top-full left-0 mt-2 w-full md:w-64 bg-surface border border-white/10 rounded-xl shadow-2xl z-30 overflow-hidden animate-fade-in ring-1 ring-black/50">
+                          <div className="absolute top-full left-0 mt-2 w-full md:w-64 glass-popover z-30 overflow-hidden animate-fade-in ">
                             <button
                               onClick={handleSearchAllProviders}
                               className="w-full text-left px-4 py-3.5 text-sm font-bold transition-colors flex items-center justify-between border-b border-white/10 hover:bg-white/10 text-white"
@@ -1953,7 +1978,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                               Search all providers
                               <ChevronLeft className="w-4 h-4 rotate-180 text-gray-500" />
                             </button>
-                            <div className="px-4 py-2 text-[10px] font-bold text-gray-500 uppercase tracking-wider bg-surfaceHighlight/50">
+                            <div className="px-4 py-2 text-[10px] font-bold text-gray-500  bg-surfaceHighlight/50">
                               Select Source
                             </div>
                             {PROVIDERS.map(p => (
@@ -1970,7 +1995,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                             ))}
                             {EXPERIMENTAL_PROVIDERS.length > 0 && (
                               <>
-                                <div className="px-4 py-2 text-[10px] font-bold text-amber-400/80 uppercase tracking-wider bg-surfaceHighlight/50">
+                                <div className="px-4 py-2 text-[10px] font-bold text-amber-400/80  bg-surfaceHighlight/50">
                                   Experimental
                                 </div>
                                 {EXPERIMENTAL_PROVIDERS.map((p) => (
@@ -2003,11 +2028,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                          <button
                             onClick={() => setShowStatusMenu(!showStatusMenu)}
                             disabled={updatingStatus}
-                            className={`w-full md:min-w-[200px] h-full min-h-[56px] px-6 py-4 font-bold text-lg rounded-xl border transition-all flex items-center justify-center gap-3 shadow-lg ${
-                               userStatus 
-                                 ? 'bg-[#3DB4F2] hover:bg-[#35a3db] text-white border-transparent shadow-blue-500/20' 
-                                 : 'bg-surfaceHighlight hover:bg-white/10 text-blue-400 border-blue-500/30 hover:border-blue-400'
-                            }`}
+                            className={`btn w-full md:min-w-[190px] h-12 ${userStatus ? 'btn-primary' : 'btn-quiet'}`}
                          >
                             {updatingStatus ? (
                                 <span className="animate-spin w-5 h-5 border-2 border-current border-t-transparent rounded-full" />
@@ -2021,17 +2042,17 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                          </button>
                          
                          {showStatusMenu && (
-                            <div className="absolute top-full left-0 mt-2 w-full md:w-56 bg-surface border border-white/10 rounded-xl shadow-2xl z-50 overflow-hidden animate-fade-in ring-1 ring-black/50">
+                            <div className="absolute top-full left-0 mt-2 w-full md:w-56 glass-popover z-50 overflow-hidden animate-fade-in ">
                                 {Object.entries(STATUS_LABELS).map(([statusKey, label]) => (
                                     <button
                                        key={statusKey}
                                        onClick={() => handleStatusUpdate(statusKey)}
                                        className={`w-full text-left px-5 py-3.5 text-sm font-bold hover:bg-white/10 transition-colors flex items-center justify-between border-b border-white/5 last:border-0 ${
-                                          userStatus === statusKey ? 'text-[#3DB4F2] bg-[#3DB4F2]/5' : 'text-gray-300'
+                                          userStatus === statusKey ? 'text-primary bg-primary/10' : 'text-gray-300'
                                        }`}
                                     >
                                         {label}
-                                        {userStatus === statusKey && <div className="w-2 h-2 rounded-full bg-[#3DB4F2]" />}
+                                        {userStatus === statusKey && <div className="w-2 h-2 rounded-full bg-primary" />}
                                     </button>
                                 ))}
                             </div>
@@ -2040,10 +2061,10 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                       </div>
                   )}
               </div>
-            </motion.div>
+            </div>
 
             {!isAniListSource && (
-              <motion.div variants={{ hidden: { y: 20, opacity: 0 }, visible: { y: 0, opacity: 1 } }} className="rounded-2xl border border-white/10 bg-surfaceHighlight/30 p-6 space-y-4">
+              <div className="card p-6 space-y-4">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                   <div>
                     <h3 className="text-lg font-bold text-white">Link to AniList</h3>
@@ -2055,13 +2076,13 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                     <div className="flex items-center gap-2">
                       <button
                         onClick={() => onNavigate('details', linkedAniList.id)}
-                        className="px-4 py-2 rounded-xl bg-white/10 text-white text-sm font-semibold border border-white/10 hover:bg-white/20"
+                        className="btn btn-quiet"
                       >
                         Open AniList
                       </button>
                       <button
                         onClick={() => setShowAniListRemap((prev) => !prev)}
-                        className="px-4 py-2 rounded-xl bg-white/5 text-white text-sm font-semibold border border-white/10 hover:bg-white/15"
+                        className="btn btn-quiet"
                       >
                         {showAniListRemap ? 'Cancel' : 'Change Link'}
                       </button>
@@ -2075,6 +2096,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                       <img
                         src={linkedAniList.image}
                         alt={linkedAniList.title}
+                        loading="lazy"
+                        decoding="async"
                         className="w-16 h-24 object-cover rounded-lg"
                       />
                     )}
@@ -2102,12 +2125,12 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                           value={anilistQuery}
                           onChange={(e) => setAnilistQuery(e.target.value)}
                           placeholder="Search AniList title..."
-                          className="flex-1 bg-surfaceHighlight border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-primary"
+                          className="field min-w-0 w-full flex-1"
                         />
                         <button
                           onClick={handleAniListSearch}
                           disabled={anilistSearchLoading}
-                          className="px-4 py-2 rounded-lg bg-primary text-white text-sm font-semibold disabled:opacity-60"
+                          className="btn btn-primary"
                         >
                           {anilistSearchLoading ? '...' : 'Search'}
                         </button>
@@ -2122,6 +2145,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                               <img
                                 src={result.image}
                                 alt={result.title}
+                                loading="lazy"
+                                decoding="async"
                                 className="w-10 h-14 object-cover rounded-md"
                               />
                               <div className="flex-1 min-w-0">
@@ -2130,8 +2155,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                               </div>
                               <button
                                 onClick={() => handleLinkAniList(result.id, result)}
-                                disabled={!user || linkingAniList}
-                                className="px-3 py-1.5 rounded-full bg-white/10 text-xs font-semibold text-white border border-white/10 hover:bg-white/20 disabled:opacity-50"
+                                disabled={linkingAniList}
+                                className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                               >
                                 Link
                               </button>
@@ -2151,26 +2176,23 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                           value={anilistManualInput}
                           onChange={(e) => setAnilistManualInput(e.target.value)}
                           placeholder="AniList URL or ID"
-                          className="flex-1 bg-surfaceHighlight border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-primary"
+                          className="field min-w-0 w-full flex-1"
                         />
                         <button
                           onClick={handleManualAniListLink}
-                          disabled={!user || linkingAniList}
-                          className="px-4 py-2 rounded-lg bg-white/10 text-white text-sm font-semibold border border-white/10 hover:bg-white/20 disabled:opacity-50"
+                          disabled={linkingAniList}
+                          className="btn btn-quiet"
                         >
                           Link
                         </button>
                       </div>
-                      {!user && (
-                        <div className="text-[11px] text-yellow-400">Login required to link AniList.</div>
-                      )}
                     </div>
                   </div>
                 )}
-              </motion.div>
+              </div>
             )}
 
-          </motion.div>
+          </div>
         </div>
 
         {/* --- Tab Navigation --- */}
@@ -2205,7 +2227,21 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
           {/* TAB: CHAPTERS */}
           {activeTab === 'Chapters' && (
             <>
-              {providerLoading && !providerResults && (
+              {loadingSelection && !providerResults && !showChapters && (
+                <div className="card p-6 mb-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4" role="status" aria-live="polite">
+                  <div className="flex items-center gap-3">
+                    <span className="spinner h-4 w-4 flex-none" aria-hidden="true" />
+                    <span className="text-sm font-medium text-gray-200">
+                      Loading chapters from {providerLabel(loadingSelection.provider)}…
+                    </span>
+                  </div>
+                  <button type="button" onClick={cancelProviderSelection} className="btn btn-quiet">
+                    Cancel
+                  </button>
+                </div>
+              )}
+
+              {providerLoading && !providerResults && !loadingSelection && (
                 <div className="space-y-8">
                   <div className="text-center py-8 text-gray-400 font-medium animate-pulse text-lg">
                     Searching {providerDisplay} repository...
@@ -2214,7 +2250,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                     {Array.from({ length: 10 }).map((_, index) => (
                       <div
                         key={`provider-skeleton-${index}`}
-                        className="rounded-2xl bg-surfaceHighlight/40 border border-white/5 overflow-hidden animate-pulse"
+                        className="card overflow-hidden"
                       >
                         <div className="aspect-[2/3] bg-white/5" />
                         <div className="p-4 space-y-3">
@@ -2227,8 +2263,37 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                 </div>
               )}
 
+              {!showChapters && !showProviderSelection && !providerLoading && mappedLoadError && (
+                <div className="card p-6 mb-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <h4 className="text-base font-bold text-white">
+                      Could not load chapters from {providerLabel(mappedLoadError.provider)}
+                    </h4>
+                    <p className="text-sm text-gray-400 mt-1 break-words">
+                      {mappedLoadError.message}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 flex-none">
+                    <button
+                      type="button"
+                      onClick={() => void retryMappedProvider()}
+                      className="btn btn-primary"
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={startProviderRemap}
+                      className="btn btn-quiet"
+                    >
+                      Change Provider
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {!showChapters && resumeProviderId && (
-                <div className="mb-8 p-6 rounded-2xl bg-surfaceHighlight/40 border border-white/10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+                <div className="card p-6 mb-8 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
                   <div>
                     <h4 className="text-lg font-bold text-white">Resume from your last read</h4>
                     <p className="text-sm text-gray-400 mt-1">
@@ -2238,13 +2303,13 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                   <div className="flex flex-wrap gap-3">
                     <button
                       onClick={() => handleSelectProviderSeries(resumeProviderId, selectedProvider)}
-                      className="px-5 py-2.5 rounded-xl bg-primary text-onPrimary font-bold text-sm shadow-lg shadow-primary/20"
+                      className="btn btn-primary"
                     >
                       Resume Ch {historyMatch?.chapterNumber}
                     </button>
                     <button
                       onClick={() => handleSearchOnProvider(selectedProvider)}
-                      className="px-5 py-2.5 rounded-xl bg-white/5 text-white font-semibold text-sm border border-white/10 hover:bg-white/10"
+                      className="btn btn-quiet"
                     >
                       Search Again
                     </button>
@@ -2255,133 +2320,41 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
               {/* Provider Search Results / Remap */}
               {showProviderSelection && (
                 <div className="animate-fade-in">
-                  <div className="flex flex-wrap items-center gap-3 mb-3">
-                    <h3 className="text-2xl font-extrabold text-white">
-                      {showProviderRemap ? 'Remap Provider Series' : `Select Series from ${providerDisplay}`}
-                    </h3>
-                    {providerRefreshing && (
-                      <span className="text-[11px] font-semibold uppercase tracking-wide px-2 py-1 rounded-full bg-yellow-500/10 text-yellow-300 border border-yellow-500/30">
-                        Refreshing
-                      </span>
-                    )}
-                    {providerCacheHit && !providerRefreshing && (
-                      <span className="text-[11px] font-semibold uppercase tracking-wide px-2 py-1 rounded-full bg-white/5 text-gray-300 border border-white/10">
-                        Cached
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-gray-400 mb-8 font-medium">
-                    {showProviderRemap
-                      ? 'Search for the correct provider series to replace the current mapping.'
-                      : 'We found multiple matches. Please select the correct one to load chapters.'}
+                  <h3 className="title mb-1 text-2xl">{showProviderRemap ? 'Change where you read this' : 'Where to read'}</h3>
+                  <p className="mb-5 text-sm text-gray-400" aria-live="polite">
+                    {providerLoading || providerRefreshing
+                      ? 'Still asking some providers.'
+                      : showProviderRemap
+                        ? 'Pick the right series, search under another name, or paste its address.'
+                        : providerCacheHit
+                          ? 'From a recent search.'
+                          : 'Pick where to load the chapters from.'}
                   </p>
-                  {showProviderHealth && (
-                    <ProviderHealthPanel
-                      health={scraperHealth}
-                      queue={scraperQueue}
-                      className="mb-6"
+                  {activeProviderIds.length > 0 && (
+                    <WhereToRead
+                      providers={activeProviderIds}
+                      results={providerList}
+                      names={providerNames}
+                      statuses={providerSearchStatuses}
+                      errors={providerSearchErrors}
+                      tried={providerTried}
+                      fallbackTerms={fallbackTerms}
+                      loadingSelection={loadingSelection}
+                      onOpen={(id, provider) => void handleSelectProviderSeries(id, provider)}
+                      onCancelLoad={cancelProviderSelection}
+                      onTryNames={(provider) => void tryOtherNames(provider)}
                     />
-                  )}
-                  {providerStatusValues.length > 0 && (
-                    <div className="mb-6 space-y-3">
-                      <ProviderStatusPills items={providerStatusList} />
-                      {providerFailureSummary.length > 0 && (
-                        <div className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-xs sm:text-sm text-gray-300">
-                          <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-gray-400">
-                            Provider alerts
-                          </div>
-                          <div className="mt-2 space-y-1">
-                            {providerFailureSummary.map((provider) => (
-                              <div key={provider.id} className="flex items-start gap-2">
-                                <span
-                                  className={`mt-1 h-2 w-2 rounded-full ${
-                                    provider.error?.tone === 'rate' || provider.error?.tone === 'busy'
-                                      ? 'bg-amber-400'
-                                      : provider.error?.tone === 'timeout'
-                                        ? 'bg-orange-400'
-                                        : 'bg-red-400'
-                                  }`}
-                                />
-                                <div>
-                                  <span className="font-semibold text-white">{provider.label}</span>
-                                  <span className="text-gray-400"> — {provider.error?.message}</span>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  {providerLoading && (
-                    <div className="mb-6 text-sm text-gray-400 font-medium">
-                      Searching {providerDisplay}
-                      {providerSearchTotal > 0
-                        ? ` (${providerSearchTotal - providerSearchPending}/${providerSearchTotal})`
-                        : ''}
-                      ... results will appear as each provider finishes.
-                    </div>
-                  )}
-                  
-                  {providerList.length === 0 ? (
-                    <div className="p-10 rounded-2xl bg-surfaceHighlight/30 text-center text-gray-400 border border-dashed border-white/10 font-medium">
-                      {showProviderRemap
-                        ? 'Start a new search or paste the provider URL below.'
-                        : providerSearchScope === 'all'
-                          ? providerSearchPending > 0
-                            ? 'Searching providers... results will appear as they finish.'
-                            : providerSearchAllFailed
-                              ? 'All providers failed to respond. Try again or use a direct URL.'
-                              : providerSearchAllDone
-                                ? 'All providers finished. Try another title or refine the search.'
-                                : 'Waiting for providers...'
-                          : `No matching series found on ${providerDisplay} for "${data.title}".`}
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">
-                      {providerList.map((res) => {
-                        const resultProvider =
-                          res.source && isProviderSource(res.source)
-                            ? res.source
-                            : selectedProvider;
-                        const resultLabel = providerLabel(resultProvider);
-                        return (
-                          <div 
-                            key={`${resultProvider}:${res.id}`} 
-                            onClick={() => handleSelectProviderSeries(res.id, resultProvider)}
-                            className="cursor-pointer group bg-surfaceHighlight rounded-2xl overflow-hidden hover:ring-2 ring-primary transition-all shadow-lg"
-                          >
-                            <div className="aspect-[2/3] relative">
-                              <img src={res.image} className="w-full h-full object-cover" loading="lazy" />
-                              <div className="absolute inset-0 bg-black/50 group-hover:bg-black/20 transition-colors" />
-                              <span className="absolute top-2 left-2 rounded-full bg-black/70 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-white border border-white/10">
-                                {resultLabel}
-                              </span>
-                              {resultProvider === Providers.AsuraScans && (
-                                <span className="absolute top-2 right-2 rounded-full bg-emerald-500/90 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-black">
-                                  Recommended
-                                </span>
-                              )}
-                            </div>
-                            <div className="p-4">
-                              <h4 className="text-[15px] font-bold text-white line-clamp-2 leading-snug">{res.title}</h4>
-                              <span className="text-xs font-medium text-gray-400 mt-1 block">{res.latestChapter}</span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
                   )}
 
                   <div className="mt-8 grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <div className="p-5 rounded-2xl bg-surfaceHighlight/30 border border-white/10">
+                    <div className="card p-5">
                       <div className="flex flex-wrap items-center gap-2 mb-4">
-                        <span className="text-[10px] font-bold uppercase tracking-widest text-gray-500">
+                        <span className="text-[10px] font-bold  text-gray-500">
                           Search scope
                         </span>
                         <button
                           onClick={() => setProviderSearchScope('all')}
-                          className={`px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                          className={`min-h-[36px] px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
                             providerSearchScope === 'all'
                               ? 'bg-primary text-black border-primary'
                               : 'bg-white/5 text-gray-300 border-white/10 hover:bg-white/10'
@@ -2391,7 +2364,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                         </button>
                         <button
                           onClick={() => setProviderSearchScope('single')}
-                          className={`px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                          className={`min-h-[36px] px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
                             providerSearchScope === 'single'
                               ? 'bg-primary text-black border-primary'
                               : 'bg-white/5 text-gray-300 border-white/10 hover:bg-white/10'
@@ -2400,22 +2373,19 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                           Only {providerLabel(selectedProvider)}
                         </button>
                         {providerSearchScope === 'single' && (
-                          <select
+                          <Picker
+                            label="Provider"
                             value={selectedProvider}
-                            onChange={(event) => setSelectedProvider(event.target.value as ProviderType)}
-                            className="ml-auto bg-surfaceHighlight border border-white/10 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-white focus:outline-none focus:border-primary"
-                          >
-                            {PROVIDERS.map((provider) => (
-                              <option key={provider.id} value={provider.id}>
-                                {provider.name}
-                              </option>
-                            ))}
-                            {EXPERIMENTAL_PROVIDERS.map((provider) => (
-                              <option key={provider.id} value={provider.id}>
-                                {provider.name} (Experimental)
-                              </option>
-                            ))}
-                          </select>
+                            onChange={(value) => setSelectedProvider(value as ProviderType)}
+                            className="w-full sm:w-auto sm:ml-auto"
+                            options={[
+                              ...PROVIDERS.map((provider) => ({ value: provider.id, label: provider.name })),
+                              ...EXPERIMENTAL_PROVIDERS.map((provider) => ({
+                                value: provider.id,
+                                label: `${provider.name} (Experimental)`,
+                              })),
+                            ]}
+                          />
                         )}
                       </div>
                       <h4 className="text-sm font-bold text-white mb-2">Search with a different name</h4>
@@ -2426,23 +2396,29 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                         <input
                           value={manualQuery}
                           onChange={(e) => setManualQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleManualSearch();
+                            }
+                          }}
                           placeholder={
                             providerSearchScope === 'all'
                               ? 'Search across providers...'
                               : `Search ${providerShort} by title...`
                           }
-                          className="flex-1 bg-surfaceHighlight border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-primary"
+                          className="field min-w-0 w-full flex-1"
                         />
                         <button
                           onClick={handleManualSearch}
-                          className="px-4 py-2 rounded-lg bg-primary text-white text-sm font-semibold"
+                          className="btn btn-primary"
                         >
                           Search
                         </button>
                       </div>
                     </div>
 
-                    <div className="p-5 rounded-2xl bg-surfaceHighlight/30 border border-white/10">
+                    <div className="card p-5">
                       <h4 className="text-sm font-bold text-white mb-2">Paste the exact series URL</h4>
                       <p className="text-xs text-gray-400 mb-4">
                         We’ll detect the provider and load it directly.
@@ -2451,45 +2427,49 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                         <input
                           value={manualProviderUrl}
                           onChange={(e) => setManualProviderUrl(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleManualUrlMap();
+                            }
+                          }}
                           placeholder={providerUrlHint}
-                          className="flex-1 bg-surfaceHighlight border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-primary"
+                          className="field min-w-0 w-full flex-1"
                         />
                         <button
                           onClick={handleManualUrlMap}
-                          className="px-4 py-2 rounded-lg bg-white/10 text-white text-sm font-semibold border border-white/10 hover:bg-white/20"
+                          className="btn btn-quiet"
                         >
                           Load
                         </button>
                       </div>
                     </div>
                   </div>
+                  {showProviderHealth && (
+                    <ProviderHealthPanel health={scraperHealth} queue={scraperQueue} className="mt-8" />
+                  )}
                 </div>
               )}
 
               {/* 1. Show Chapters if available */}
               {showChapters && (
-                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+                <div>
                   <div className="flex flex-col gap-4 mb-8">
                     <div className="flex flex-wrap items-center justify-between gap-4">
                       <div className="flex flex-wrap items-center gap-3">
-                        <h3 className="text-2xl font-extrabold text-white flex items-center gap-3 tracking-tight">
-                          Available Chapters
-                          <span className="text-sm font-bold text-gray-400 bg-surfaceHighlight px-2.5 py-0.5 rounded-full border border-white/5">
-                            {activeProviderSeries?.chapters.length}
-                          </span>
-                        </h3>
+                        <h3 className="title text-3xl">{activeProviderSeries?.chapters.length} chapters</h3>
                         {isAniListSource && (
                           <div className="flex items-center gap-2">
                             <button
                               onClick={startProviderRemap}
-                              className="px-3 py-1.5 rounded-lg bg-white/10 text-xs font-semibold text-white border border-white/10 hover:bg-white/20"
+                              className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                             >
                               Change Provider
                             </button>
                             {showProviderRemap && (
                               <button
                                 onClick={cancelProviderRemap}
-                                className="px-3 py-1.5 rounded-lg bg-white/5 text-xs font-semibold text-gray-300 border border-white/10 hover:bg-white/10"
+                                className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                               >
                                 Cancel
                               </button>
@@ -2504,7 +2484,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                         <input 
                           type="text" 
                           placeholder="Search chapter..." 
-                          className="w-full bg-surfaceHighlight border border-white/10 rounded-xl py-2.5 pl-10 pr-4 text-sm font-medium text-white focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all"
+                          className="field pl-10 pr-4 w-full min-w-0"
                           value={chapterSearchQuery}
                           onChange={(e) => setChapterSearchQuery(e.target.value)}
                         />
@@ -2515,19 +2495,19 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                       <button
                         onClick={handleCatchUpToLatest}
                         title="Marks all chapters up to the newest as read."
-                        className="px-4 py-2 rounded-lg bg-white/10 text-sm font-semibold text-white border border-white/10 hover:bg-white/20"
+                        className="btn btn-quiet"
                       >
                         Mark Latest Read
                       </button>
                       <button
                         onClick={handleClearReadHistory}
                         title="Clears local read history for this series."
-                        className="px-4 py-2 rounded-lg bg-white/5 text-sm font-semibold text-gray-300 border border-white/10 hover:bg-white/10"
+                        className="btn btn-quiet"
                       >
                         Clear History
                       </button>
-                      <div className="flex flex-wrap items-center gap-2 bg-white/5 border border-white/10 rounded-lg px-2 py-1.5">
-                        <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Range</span>
+                      <div className="flex flex-wrap items-center gap-2 px-0 sm:px-2">
+                        <span className="text-sm text-gray-400">Chapters</span>
                         <input
                           type="text"
                           inputMode="decimal"
@@ -2535,7 +2515,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                           placeholder="1"
                           value={rangeStart}
                           onChange={(event) => setRangeStart(event.target.value)}
-                          className="w-16 h-8 bg-surfaceHighlight/70 border border-white/10 rounded-md px-2 text-xs font-semibold text-white focus:outline-none focus:border-primary"
+                          className="field h-10 min-h-0 w-16 px-2 text-center text-sm"
                         />
                         <span className="text-xs text-gray-500">to</span>
                         <input
@@ -2545,18 +2525,14 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                           placeholder="10"
                           value={rangeEnd}
                           onChange={(event) => setRangeEnd(event.target.value)}
-                          className="w-16 h-8 bg-surfaceHighlight/70 border border-white/10 rounded-md px-2 text-xs font-semibold text-white focus:outline-none focus:border-primary"
+                          className="field h-10 min-h-0 w-16 px-2 text-center text-sm"
                         />
                         <button
                           onClick={handleMarkReadRange}
                           disabled={rangeMarking || !rangeStart || !rangeEnd}
-                          className={`h-8 px-3 rounded-md text-[11px] font-semibold uppercase tracking-wide border transition-colors ${
-                            rangeMarking || !rangeStart || !rangeEnd
-                              ? 'bg-white/5 text-gray-500 border-white/10'
-                              : 'bg-primary/80 text-black border-primary hover:brightness-110'
-                          }`}
+                          className="btn btn-quiet h-10 min-h-0 disabled:opacity-40"
                         >
-                          {rangeMarking ? 'Marking...' : 'Mark Range'}
+                          {rangeMarking ? 'Marking...' : 'Mark read'}
                         </button>
                       </div>
                       <button
@@ -2565,11 +2541,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                           setSelectedChapterIds(new Set());
                         }}
                         title="Select chapters to download in a batch."
-                        className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-colors ${
-                          selectionMode
-                            ? 'bg-primary text-black border-primary'
-                            : 'bg-white/10 text-white border-white/10 hover:bg-white/20'
-                        }`}
+                        className={`btn ${selectionMode ? 'btn-primary' : 'btn-quiet'}`}
                       >
                         {selectionMode
                           ? `Selecting (${selectedChapterIds.size})`
@@ -2592,7 +2564,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                           </button>
                           <button
                             onClick={() => setSelectedChapterIds(new Set())}
-                            className="px-3 py-2.5 rounded-xl text-xs font-semibold text-gray-300 border border-white/10 hover:bg-white/10"
+                            className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                           >
                             Clear
                           </button>
@@ -2603,24 +2575,35 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                   
                   {filteredChapters.length > 0 ? (
                     <>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {filteredChapters.slice(0, visibleChapters).map((chapter, idx) => {
+                      <div className="grid grid-cols-1 gap-x-12 lg:grid-cols-2">
+                        {filteredChapters.slice(0, visibleChapters).map((chapter) => {
                           const isRead = readChapterIds.has(chapter.id);
-                          const isDownloaded = downloadedChapterIds.has(chapter.id);
-                          const isQueued = queuedChapterIds.has(chapter.id);
+                          const chapterProvider = isProviderSource(activeProviderSeries?.source)
+                            ? activeProviderSeries!.source
+                            : selectedProvider;
+                          const queueJob = activeProviderSeries
+                            ? findJob(activeProviderSeries.id, chapter.number, chapterProvider)
+                            : undefined;
+                          const downloadedMeta = downloadedChaptersByNumber[chapter.number];
+                          const resolvedDownloadId =
+                            downloadedMeta?.id ??
+                            (queueJob?.status === 'completed' ? queueJob.downloadId : undefined);
+                          const isDownloaded =
+                            downloadedChapterIds.has(chapter.id) ||
+                            (queueJob?.status === 'completed' && Boolean(queueJob.downloadId));
+                          const isJobDownloading = queueJob?.status === 'downloading';
+                          const isJobQueued = queuedChapterIds.has(chapter.id) || queueJob?.status === 'queued';
+                          const isJobFailed = queueJob?.status === 'failed';
                           const isSelected = selectedChapterIds.has(chapter.id);
                           return (
-                            <motion.div
-                              initial={{ opacity: 0, y: 10 }}
-                              animate={{ opacity: 1, y: 0 }}
-                              transition={{ delay: idx < 20 ? idx * 0.03 : 0 }}
+                            <div
                               key={chapter.id}
                               onClick={() => {
                                 if (selectionMode) {
                                   toggleChapterSelection(chapter.id);
                                   return;
                                 }
-                                navigateToReader(chapter);
+                                navigateToReader(chapter, resolvedDownloadId);
                               }}
                               onKeyDown={(event) => {
                                 if (event.key === 'Enter' || event.key === ' ') {
@@ -2629,63 +2612,63 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                                     toggleChapterSelection(chapter.id);
                                     return;
                                   }
-                                  navigateToReader(chapter);
+                                  navigateToReader(chapter, resolvedDownloadId);
                                 }
                               }}
                               role="button"
                               tabIndex={0}
                               aria-label={`Open ${chapter.title}`}
-                              className={`flex items-center justify-between p-4 rounded-xl border transition-all group text-left cursor-pointer ${
-                                selectionMode && isSelected
-                                  ? 'bg-primary/10 border-primary/50 ring-1 ring-primary/40'
-                                  : isDownloaded
-                                    ? `bg-primary/5 hover:bg-primary/10 border-primary/30 ${
-                                        isRead ? 'ring-1 ring-emerald-400/40' : ''
-                                      }`
-                                    : isRead
-                                      ? 'bg-emerald-500/10 border-emerald-500/30'
-                                      : 'bg-surface hover:bg-surfaceHighlight border-white/5 hover:border-white/10'
+                              className={`group flex cursor-pointer flex-col gap-2.5 border-b border-white/10 py-3.5 text-left hover:border-white/40 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
+                                selectionMode && isSelected ? 'bg-primary/10' : ''
                               }`}
-                              whileHover={{ x: 5 }}
                             >
-                              <div className="flex-1 min-w-0 pr-4">
+                              <div className="flex-1 min-w-0 sm:pr-4">
                               <div className="flex items-center gap-2">
                                 {selectionMode && (
                                   <div
-                                    className={`h-4 w-4 rounded border ${
+                                    className={`h-4 w-4 flex-none rounded border ${
                                       isSelected
                                         ? 'bg-primary border-primary'
                                         : 'border-white/20'
                                     }`}
                                   />
                                 )}
-                              <h4 className={`font-bold text-[15px] transition-colors truncate ${isRead ? 'text-emerald-100' : 'text-gray-200 group-hover:text-primary'}`}>
+                              <h4 className={`truncate text-[0.9375rem] font-semibold ${isRead ? 'text-gray-500' : 'text-white'}`}>
                                 {chapter.title.toLowerCase().includes('chapter') || chapter.title.toLowerCase().includes('episode') 
                                   ? chapter.title 
                                   : `Chapter ${chapter.number}${chapter.title ? ` - ${chapter.title}` : ''}`}
-                                {isRead && (
-                                  <span className="ml-2 text-[9px] uppercase tracking-wider text-emerald-300">Read</span>
-                                )}
-                                {isDownloaded && (
-                                  <span className="ml-2 text-[9px] uppercase tracking-wider text-primary/80">Downloaded</span>
-                                )}
                               </h4>
                               </div>
-                              <p className="text-xs font-medium text-gray-500 mt-1.5">{chapter.date}</p>
+                              <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-gray-500">
+                                {chapter.date && <span>{chapter.date}</span>}
+                                {isRead && <span className="text-gray-400">read</span>}
+                                {isDownloaded && <span className="text-primary">downloaded</span>}
+                                {!isDownloaded && isJobDownloading && (
+                                  <span className="text-sky-300 tabular-nums">
+                                    {queueJob?.progress?.total
+                                      ? `Downloading ${queueJob.progress.current}/${queueJob.progress.total}`
+                                      : 'Downloading...'}
+                                  </span>
+                                )}
+                                {!isDownloaded && !isJobDownloading && isJobQueued && (
+                                  <span className="text-amber-300">Queued</span>
+                                )}
+                                {!isDownloaded && isJobFailed && (
+                                  <span className="text-rose-300" title={queueJob?.error}>
+                                    Failed
+                                  </span>
+                                )}
+                              </div>
                             </div>
-                            <div className="flex items-center gap-2 flex-shrink-0">
+                            <div className="flex flex-wrap items-center justify-end gap-2 flex-shrink-0 sm:justify-start">
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handleToggleChapterRead(chapter);
                                 }}
-                                className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wide border transition-colors ${
-                                  isRead
-                                    ? 'border-emerald-400/40 text-emerald-300 bg-emerald-500/10'
-                                    : 'border-white/10 text-gray-400 hover:text-white hover:border-white/20'
-                                }`}
+                                className="btn h-8 min-h-0 px-2.5 text-xs text-gray-400 hover:bg-white/10 hover:text-white"
                               >
-                                {isRead ? 'Read' : 'Mark'}
+                                {isRead ? 'Unmark' : 'Mark read'}
                               </button>
                               <button
                                 onClick={(e) => {
@@ -2693,35 +2676,93 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                                   handleMarkReadUpTo(chapter);
                                 }}
                                 title="Mark this and previous chapters as read"
-                                className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wide border border-primary/30 text-primary/80 hover:text-primary hover:border-primary/60 transition-colors"
+                                className="btn h-8 min-h-0 px-2.5 text-xs text-gray-400 hover:bg-white/10 hover:text-white"
                               >
                                 Up to
                               </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (isDownloaded) {
-                                    handleOpenDownload(chapter.number);
-                                    return;
-                                  }
-                                  if (!isQueued) {
+                              {isDownloaded && resolvedDownloadId ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      navigateToReader(chapter, resolvedDownloadId);
+                                    }}
+                                    className="btn h-8 min-h-0 px-2.5 text-xs text-primary hover:bg-primary/15"
+                                  >
+                                    Read
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleSavePdf(resolvedDownloadId, downloadedMeta);
+                                    }}
+                                    title="Save or reveal downloaded PDF"
+                                    className="btn h-8 min-h-0 px-2.5 text-xs text-gray-300 hover:bg-white/10 hover:text-white"
+                                  >
+                                    Save PDF
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingDownloadId === resolvedDownloadId}
+                                    aria-label={`Delete chapter ${chapter.number}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleDeleteDownloadedChapter(resolvedDownloadId);
+                                    }}
+                                    className="btn h-8 min-h-0 px-2.5 text-xs text-rose-300 hover:bg-rose-500/15 disabled:opacity-50"
+                                  >
+                                    {deletingDownloadId === resolvedDownloadId ? 'Deleting...' : 'Delete'}
+                                  </button>
+                                </>
+                              ) : (isJobQueued || isJobDownloading) && queueJob ? (
+                                <button
+                                  type="button"
+                                  disabled={cancelingJobId === queueJob.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleCancelDownloadJob(queueJob.id);
+                                  }}
+                                  className="btn h-8 min-h-0 px-2.5 text-xs text-amber-200 hover:bg-amber-500/15 disabled:opacity-50"
+                                >
+                                  {cancelingJobId === queueJob.id ? 'Canceling...' : 'Cancel'}
+                                </button>
+                              ) : isJobQueued ? (
+                                <button
+                                  type="button"
+                                  disabled
+                                  className="btn h-8 min-h-0 px-2.5 text-xs text-amber-300 opacity-75"
+                                >
+                                  Queued
+                                </button>
+                              ) : isJobFailed ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleDownloadChapter(chapter, { force: true });
+                                  }}
+                                  title={queueJob?.error || 'Retry download'}
+                                  className="btn h-8 min-h-0 px-2.5 text-xs text-rose-200 hover:bg-rose-500/15"
+                                >
+                                  Retry
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
                                     void handleDownloadChapter(chapter);
-                                  }
-                                }}
-                                title={isDownloaded ? 'Open downloaded file' : 'Download for offline reading'}
-                                className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wide border transition-colors ${
-                                  isDownloaded
-                                    ? 'border-primary/60 text-primary bg-primary/10'
-                                    : isQueued
-                                      ? 'border-white/10 text-gray-500 bg-white/5'
-                                      : 'border-white/10 text-gray-400 hover:text-white hover:border-white/20'
-                                }`}
-                              >
-                                {isDownloaded ? 'Open' : isQueued ? 'Queued' : 'Download'}
-                              </button>
-                              <ChevronLeft className="w-5 h-5 text-gray-600 group-hover:text-primary rotate-180 transition-colors" />
+                                  }}
+                                  title="Download for offline reading"
+                                  className="btn h-8 min-h-0 px-2.5 text-xs text-gray-400 hover:bg-white/10 hover:text-white"
+                                >
+                                  Download
+                                </button>
+                              )}
                             </div>
-                          </motion.div>
+                          </div>
                         );
                         })}
                       </div>
@@ -2730,7 +2771,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                         <div className="mt-10 flex justify-center">
                            <button 
                              onClick={handleLoadMore}
-                             className="px-8 py-3 bg-surfaceHighlight hover:bg-white/10 border border-white/10 rounded-full text-sm font-bold transition-colors"
+                             className="btn btn-quiet"
                            >
                              Load More Chapters
                            </button>
@@ -2742,12 +2783,12 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                       <p className="text-lg">No chapters found matching "{chapterSearchQuery}"</p>
                     </div>
                   )}
-                </motion.div>
+                </div>
               )}
 
               {/* 3. Empty State for AniList View (Before clicking search) */}
-              {!showChapters && !providerResults && !providerLoading && isAniListSource && (
-                 <div className="p-12 rounded-2xl bg-surfaceHighlight/10 border border-white/5 text-center">
+              {!showChapters && !providerResults && !providerLoading && !mappedLoadError && isAniListSource && (
+                 <div className="arrive-late p-12 text-center">
                     <p className="text-gray-400 text-lg font-medium">Select a provider to find chapters for this series.</p>
                  </div>
               )}
@@ -2756,10 +2797,10 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
 
           {/* TAB: INFO */}
           {activeTab === 'Info' && isAniListSource && (
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
+            <div className="space-y-6">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="rounded-2xl border border-white/10 bg-surfaceHighlight/30 p-5 space-y-4">
-                  <h3 className="text-base font-bold text-gray-300 uppercase tracking-wider">Overview</h3>
+                <div className="card p-5 space-y-4">
+                  <h3 className="text-base font-bold text-gray-300 ">Overview</h3>
                   {rankings.length > 0 && (
                     <div className="space-y-2">
                       {rankings.map((rank) => (
@@ -2818,8 +2859,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                   )}
                 </div>
 
-                <div className="rounded-2xl border border-white/10 bg-surfaceHighlight/30 p-5 space-y-3">
-                  <h3 className="text-base font-bold text-gray-300 uppercase tracking-wider">Titles</h3>
+                <div className="card p-5 space-y-3">
+                  <h3 className="text-base font-bold text-gray-300 ">Titles</h3>
                   <div className="space-y-3 text-[13px] text-gray-300">
                     {data.titles?.romaji && (
                       <div>
@@ -2846,7 +2887,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                           {data.synonyms.map((synonym, index) => (
                             <span
                               key={`${synonym}-${index}`}
-                              className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-semibold text-white/90"
+                              className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                             >
                               {synonym}
                             </span>
@@ -2858,8 +2899,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                 </div>
 
                 {displayTags.length > 0 && (
-                  <div className="rounded-2xl border border-white/10 bg-surfaceHighlight/30 p-5 space-y-3">
-                    <h3 className="text-base font-bold text-gray-300 uppercase tracking-wider">Tags</h3>
+                  <div className="card p-5 space-y-3">
+                    <h3 className="text-base font-bold text-gray-300 ">Tags</h3>
                     <div className="space-y-2">
                       {displayTags.slice(0, 10).map((tag) => (
                         <div key={tag.id} className="space-y-1">
@@ -2876,8 +2917,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                   </div>
                 )}
 
-                <div className="rounded-2xl border border-white/10 bg-surfaceHighlight/30 p-5 space-y-4">
-                  <h3 className="text-base font-bold text-gray-300 uppercase tracking-wider">Status Distribution</h3>
+                <div className="card p-5 space-y-4">
+                  <h3 className="text-base font-bold text-gray-300 ">Status Distribution</h3>
                   {statusDistribution.length > 0 ? (
                     <div className="space-y-3">
                       {statusDistribution.map((item) => {
@@ -2909,35 +2950,85 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                   )}
                 </div>
 
-                <div className="rounded-2xl border border-white/10 bg-surfaceHighlight/30 p-5 space-y-4 lg:col-span-2">
-                  <h3 className="text-base font-bold text-gray-300 uppercase tracking-wider">Score Distribution</h3>
-                  {scoreDistribution.length > 0 ? (
-                    <div className="flex items-end gap-2 h-36">
-                      {scoreDistribution.map((item) => {
-                        const height = scoreMax > 0 ? Math.max(8, (item.amount / scoreMax) * 100) : 0;
-                        const hue = Math.round((item.score / 100) * 120);
-                        return (
-                          <div key={item.score} className="flex flex-col items-center gap-1 flex-1">
-                            <div
-                              className="w-full rounded-full"
-                              style={{
-                                height: `${height}%`,
-                                backgroundColor: `hsl(${hue}, 70%, 50%)`,
-                              }}
-                            />
-                            <span className="text-[11px] text-gray-400">{item.score}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
+                <div className="card p-5 space-y-4 lg:col-span-2">
+                  <h3 className="text-base font-bold text-gray-300 ">Score Distribution</h3>
+                  {scoreDistribution.length > 0 && scoreMax > 0 ? (() => {
+                    const peakIndex = scoreDistribution.findIndex((item) => item.amount === scoreMax);
+                    const safeIndex =
+                      activeScoreIndex !== null && activeScoreIndex < scoreDistribution.length
+                        ? activeScoreIndex
+                        : peakIndex;
+                    const shownScore = scoreDistribution[safeIndex];
+                    return (
+                      <div>
+                        <p className="mb-3 text-xs text-gray-400">
+                          <span className="text-gray-500">
+                            {activeScoreIndex === null ? 'Peak' : 'Selected'}:{' '}
+                          </span>
+                          Score {shownScore.score},{' '}
+                          <span className="font-semibold text-white">
+                            {formatNumber(shownScore.amount)}
+                          </span>{' '}
+                          {shownScore.amount === 1 ? 'user' : 'users'}
+                        </p>
+                        <div
+                          aria-hidden
+                          className="flex h-36 items-stretch gap-2"
+                          onPointerLeave={() => setActiveScoreIndex(null)}
+                        >
+                          {scoreDistribution.map((item, index) => {
+                            const height = Math.max(6, (item.amount / scoreMax) * 100);
+                            const hue = Math.round((item.score / 100) * 120);
+                            const dimmed =
+                              activeScoreIndex !== null && activeScoreIndex !== index;
+                            return (
+                              <div
+                                key={item.score}
+                                className="flex h-full flex-1 flex-col items-center gap-1.5 cursor-pointer"
+                                onPointerEnter={() => setActiveScoreIndex(index)}
+                                onClick={() =>
+                                  setActiveScoreIndex((prev) => (prev === index ? null : index))
+                                }
+                              >
+                                <div className="flex w-full flex-1 items-end">
+                                  {item.amount > 0 ? (
+                                    <div
+                                      className={`w-full rounded-t-md transition-opacity ${
+                                        dimmed ? 'opacity-45' : 'opacity-100'
+                                      }`}
+                                      style={{
+                                        height: `${height}%`,
+                                        backgroundColor: `hsl(${hue}, 70%, 50%)`,
+                                      }}
+                                    />
+                                  ) : (
+                                    <div className="w-full h-[2px] rounded-full bg-white/10" />
+                                  )}
+                                </div>
+                                <span className="text-[11px] tabular-nums text-gray-400">
+                                  {item.score}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <ul className="sr-only">
+                          {scoreDistribution.map((item) => (
+                            <li key={item.score}>
+                              {`Score ${item.score}: ${formatNumber(item.amount)} users`}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })() : (
                     <div className="text-sm text-gray-500">No score data available.</div>
                   )}
                 </div>
 
                 {topCharacters.length > 0 && (
-                  <div className="rounded-2xl border border-white/10 bg-surfaceHighlight/30 p-6 space-y-4 lg:col-span-2">
-                    <h3 className="text-base font-bold text-gray-300 uppercase tracking-wider">Characters</h3>
+                  <div className="card p-6 space-y-4 lg:col-span-2">
+                    <h3 className="text-base font-bold text-gray-300 ">Characters</h3>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                       {topCharacters.map((character) => (
                         <div key={character.id} className="flex items-center gap-4 rounded-2xl bg-black/40 border border-white/10 p-4 min-h-[96px]">
@@ -2945,6 +3036,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                             <img
                               src={character.image}
                               alt={character.name}
+                              loading="lazy"
+                              decoding="async"
                               className="w-14 h-20 object-cover rounded-xl"
                             />
                           ) : (
@@ -2965,8 +3058,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                 )}
 
                 {topStaff.length > 0 && (
-                  <div className="rounded-2xl border border-white/10 bg-surfaceHighlight/30 p-6 space-y-4 lg:col-span-2">
-                    <h3 className="text-base font-bold text-gray-300 uppercase tracking-wider">Staff</h3>
+                  <div className="card p-6 space-y-4 lg:col-span-2">
+                    <h3 className="text-base font-bold text-gray-300 ">Staff</h3>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                       {topStaff.map((member) => (
                         <div key={member.id} className="flex items-center gap-4 rounded-2xl bg-black/40 border border-white/10 p-4 min-h-[96px]">
@@ -2974,6 +3067,8 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                             <img
                               src={member.image}
                               alt={member.name}
+                              loading="lazy"
+                              decoding="async"
                               className="w-14 h-20 object-cover rounded-xl"
                             />
                           ) : (
@@ -2993,7 +3088,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                   </div>
                 )}
               </div>
-            </motion.div>
+            </div>
           )}
 
           {/* TAB: RECOMMENDATIONS */}
@@ -3003,7 +3098,6 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
                  <SeriesCard 
                    key={item.id} 
                    series={item} 
-                   index={index}
                    onClick={() => onNavigate('details', item.id)} 
                  />
               ))}
@@ -3013,16 +3107,17 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
         </div>
       </div>
 
-      {reconcileContext && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/80 backdrop-blur-sm" onClick={closeReconcile} />
+      <AnimatePresence>
+        {reconcileContext && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+            <div className="absolute inset-0 bg-black/80 backdrop-blur-sm" onClick={closeReconcile} />
 
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.96 }}
-            className="relative w-full max-w-lg bg-[#151515] rounded-xl shadow-2xl border border-white/10 overflow-hidden"
-          >
+            <m.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="relative w-full max-w-lg bg-[#151515] rounded-xl shadow-2xl border border-white/10 overflow-hidden"
+            >
             <div className="p-6 border-b border-white/10">
               <h3 className="text-xl font-bold text-white">
                 {reconcileContext.swapType === 'anilist' ? 'Change AniList Link' : 'Change Provider'}
@@ -3084,14 +3179,15 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
               <button
                 onClick={() => applyReconcile()}
                 disabled={reconcileLoading}
-                className="px-5 py-2 rounded-lg text-sm font-bold bg-primary text-onPrimary hover:bg-primaryHover disabled:opacity-60"
+                className="btn btn-primary"
               >
                 {reconcileLoading ? 'Updating...' : 'Apply Mapping'}
               </button>
             </div>
-          </motion.div>
-        </div>
-      )}
+            </m.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

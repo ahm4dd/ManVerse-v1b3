@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { Providers, type ProviderType } from '@manverse/core';
-import type { ScraperOperation } from './scraper-queue.ts';
+import type { ProviderType } from '@manverse/core';
 
 export type PerfEventCategory = 'http' | 'queue' | 'scraper';
+export type PerfOperation = 'search' | 'details' | 'chapters' | 'chapter' | 'image';
 
-export type PerfEvent = {
+export interface PerfEvent {
   id: string;
   timestamp: number;
   category: PerfEventCategory;
@@ -13,15 +13,15 @@ export type PerfEvent = {
   path?: string;
   requestId?: string;
   provider?: ProviderType;
-  operation?: ScraperOperation;
+  operation?: PerfOperation;
   ok: boolean;
   statusCode?: number;
   durationMs: number;
   errorCode?: string;
   message?: string;
-};
+}
 
-export type PerfSummaryBucket = {
+export interface PerfBucket {
   key: string;
   category: PerfEventCategory;
   count: number;
@@ -32,60 +32,94 @@ export type PerfSummaryBucket = {
   p99Ms: number;
   maxMs: number;
   lastAt: string;
-};
+}
 
-export type PerfSummary = {
+export interface PerfSummary {
   updatedAt: string;
   windowMs: number;
   total: number;
-  buckets: PerfSummaryBucket[];
-};
+  buckets: PerfBucket[];
+}
 
 const MAX_EVENTS = 4000;
 const DEFAULT_WINDOW_MS = 15 * 60 * 1000;
 
-const redactMessage = (value?: string) => {
+export function redactSensitiveText(value?: string): string | undefined {
   if (!value) return value;
   return value
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer REDACTED')
-    .replace(/(access_token|token|authorization|client_secret|client_id)=([^\s&]+)/gi, '$1=REDACTED')
+    .replace(
+      /(access_token|token|authorization|client_secret|client_id|x-settings-token|x-manverse-token)=([^\s&]+)/gi,
+      '$1=REDACTED',
+    )
+    .replace(
+      /"(access_token|anilistToken|token|authorization|client_secret|clientSecret)"\s*:\s*"[^"]*"/gi,
+      '"$1":"REDACTED"',
+    )
     .replace(/(https?:\/\/[^\s?]+)\?[^\s]+/gi, '$1?[redacted]');
-};
+}
 
-const parseErrorCode = (statusCode?: number, explicitCode?: string) => {
-  if (explicitCode) return explicitCode;
-  if (typeof statusCode === 'number' && statusCode >= 400) {
-    return `HTTP_${statusCode}`;
-  }
-  return undefined;
-};
-
-const percentile = (values: number[], ratio: number) => {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
+function percentile(sorted: number[], ratio: number): number {
+  if (sorted.length === 0) return 0;
   const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * ratio) - 1));
-  return sorted[index] ?? 0;
-};
+  return Math.round(sorted[index]);
+}
+
+class RingBuffer<T> {
+  private buffer: Array<T | undefined>;
+  private head = 0;
+  private count = 0;
+  private readonly capacity: number;
+
+  constructor(capacity: number) {
+    this.capacity = capacity;
+    this.buffer = new Array<T | undefined>(capacity);
+  }
+
+  push(item: T): void {
+    this.buffer[this.head] = item;
+    this.head = (this.head + 1) % this.capacity;
+    if (this.count < this.capacity) {
+      this.count += 1;
+    }
+  }
+
+  size(): number {
+    return this.count;
+  }
+
+  clear(): number {
+    const cleared = this.count;
+    this.buffer = new Array<T | undefined>(this.capacity);
+    this.head = 0;
+    this.count = 0;
+    return cleared;
+  }
+
+  toArrayNewestFirst(limit?: number): T[] {
+    const max = limit !== undefined ? Math.min(this.count, Math.max(0, limit)) : this.count;
+    const out: T[] = [];
+    for (let i = 0; i < max; i += 1) {
+      const idx = (this.head - 1 - i + this.capacity) % this.capacity;
+      const item = this.buffer[idx];
+      if (item !== undefined) out.push(item);
+    }
+    return out;
+  }
+}
 
 export class PerfMonitor {
-  private events: PerfEvent[] = [];
+  private ring = new RingBuffer<PerfEvent>(MAX_EVENTS);
 
-  record(input: Omit<PerfEvent, 'id' | 'timestamp' | 'errorCode' | 'message'> & {
-    errorCode?: string;
-    message?: string;
-  }): PerfEvent {
+  record(input: Omit<PerfEvent, 'id' | 'timestamp'>): PerfEvent {
     const event: PerfEvent = {
       id: randomUUID(),
       timestamp: Date.now(),
       ...input,
-      errorCode: parseErrorCode(input.statusCode, input.errorCode),
-      message: redactMessage(input.message),
-      durationMs: Number.isFinite(input.durationMs) ? Math.max(0, Math.round(input.durationMs)) : 0,
+      durationMs: Math.max(0, Math.round(input.durationMs * 100) / 100),
+      message: redactSensitiveText(input.message),
     };
-    this.events.push(event);
-    if (this.events.length > MAX_EVENTS) {
-      this.events.shift();
-    }
+    this.ring.push(event);
     return event;
   }
 
@@ -93,101 +127,101 @@ export class PerfMonitor {
     limit?: number;
     category?: PerfEventCategory;
     provider?: ProviderType;
-    operation?: ScraperOperation;
+    operation?: PerfOperation;
     windowMs?: number;
   }): PerfEvent[] {
-    const limit = Math.max(1, Math.min(options?.limit ?? 200, 1000));
-    const windowMs = Math.max(1_000, options?.windowMs ?? DEFAULT_WINDOW_MS);
-    const cutoff = Date.now() - windowMs;
+    const limit = Math.min(Math.max(1, options?.limit ?? 100), 1000);
+    const minTimestamp = options?.windowMs ? Date.now() - options.windowMs : 0;
+    const result: PerfEvent[] = [];
 
-    return this.events
-      .filter((event) => event.timestamp >= cutoff)
-      .filter((event) => (options?.category ? event.category === options.category : true))
-      .filter((event) => (options?.provider ? event.provider === options.provider : true))
-      .filter((event) => (options?.operation ? event.operation === options.operation : true))
-      .slice(-limit)
-      .reverse();
+    for (const event of this.ring.toArrayNewestFirst()) {
+      if (minTimestamp > 0 && event.timestamp < minTimestamp) break;
+      if (options?.category && event.category !== options.category) continue;
+      if (options?.provider && event.provider !== options.provider) continue;
+      if (options?.operation && event.operation !== options.operation) continue;
+      result.push(event);
+      if (result.length >= limit) break;
+    }
+
+    return result;
   }
 
-  summary(windowMs = DEFAULT_WINDOW_MS): PerfSummary {
-    const safeWindowMs = Math.max(1_000, windowMs);
-    const cutoff = Date.now() - safeWindowMs;
-    const scoped = this.events.filter((event) => event.timestamp >= cutoff);
-
-    const grouped = new Map<
+  summary(windowMs: number = DEFAULT_WINDOW_MS): PerfSummary {
+    const safeWindow = Math.max(1000, windowMs);
+    const minTimestamp = Date.now() - safeWindow;
+    const groups = new Map<
       string,
       {
         category: PerfEventCategory;
         durations: number[];
-        count: number;
+        sum: number;
+        max: number;
         errors: number;
-        maxMs: number;
-        lastAt: number;
+        lastTimestamp: number;
       }
     >();
 
-    for (const event of scoped) {
-      const key = this.bucketKey(event);
-      const entry = grouped.get(key) ?? {
-        category: event.category,
-        durations: [],
-        count: 0,
-        errors: 0,
-        maxMs: 0,
-        lastAt: 0,
-      };
-      entry.count += 1;
-      entry.errors += event.ok ? 0 : 1;
-      entry.durations.push(event.durationMs);
-      entry.maxMs = Math.max(entry.maxMs, event.durationMs);
-      entry.lastAt = Math.max(entry.lastAt, event.timestamp);
-      grouped.set(key, entry);
+    let total = 0;
+    for (const event of this.ring.toArrayNewestFirst()) {
+      if (event.timestamp < minTimestamp) break;
+      total += 1;
+
+      const key =
+        event.category === 'http'
+          ? `http:${event.method ?? 'GET'}:${event.path ?? '/'}`
+          : `${event.category}:${event.provider ?? 'all'}:${event.operation ?? event.name}`;
+
+      let bucket = groups.get(key);
+      if (!bucket) {
+        bucket = {
+          category: event.category,
+          durations: [],
+          sum: 0,
+          max: 0,
+          errors: 0,
+          lastTimestamp: event.timestamp,
+        };
+        groups.set(key, bucket);
+      }
+
+      bucket.durations.push(event.durationMs);
+      bucket.sum += event.durationMs;
+      if (event.durationMs > bucket.max) bucket.max = event.durationMs;
+      if (!event.ok) bucket.errors += 1;
+      if (event.timestamp > bucket.lastTimestamp) bucket.lastTimestamp = event.timestamp;
     }
 
-    const buckets: PerfSummaryBucket[] = Array.from(grouped.entries())
-      .map(([key, entry]) => {
-        const sum = entry.durations.reduce((acc, value) => acc + value, 0);
-        return {
-          key,
-          category: entry.category,
-          count: entry.count,
-          errors: entry.errors,
-          avgMs: entry.count ? Math.round(sum / entry.count) : 0,
-          p50Ms: percentile(entry.durations, 0.5),
-          p95Ms: percentile(entry.durations, 0.95),
-          p99Ms: percentile(entry.durations, 0.99),
-          maxMs: entry.maxMs,
-          lastAt: new Date(entry.lastAt).toISOString(),
-        };
-      })
-      .sort((a, b) => b.count - a.count || b.p95Ms - a.p95Ms);
+    const buckets: PerfBucket[] = [];
+    for (const [key, entry] of groups.entries()) {
+      // Single sort per bucket for p50/p95/p99.
+      const sorted = entry.durations.slice().sort((a, b) => a - b);
+      const count = sorted.length;
+      buckets.push({
+        key,
+        category: entry.category,
+        count,
+        errors: entry.errors,
+        avgMs: count > 0 ? Math.round(entry.sum / count) : 0,
+        p50Ms: percentile(sorted, 0.5),
+        p95Ms: percentile(sorted, 0.95),
+        p99Ms: percentile(sorted, 0.99),
+        maxMs: Math.round(entry.max),
+        lastAt: new Date(entry.lastTimestamp).toISOString(),
+      });
+    }
+
+    buckets.sort((a, b) => b.count - a.count || b.p95Ms - a.p95Ms);
 
     return {
       updatedAt: new Date().toISOString(),
-      windowMs: safeWindowMs,
-      total: scoped.length,
+      windowMs: safeWindow,
+      total,
       buckets,
     };
   }
 
   clear(): number {
-    const count = this.events.length;
-    this.events = [];
-    return count;
-  }
-
-  private bucketKey(event: PerfEvent): string {
-    if (event.category === 'http') {
-      return `${event.method || 'GET'} ${event.path || event.name}`;
-    }
-    if (event.category === 'queue' || event.category === 'scraper') {
-      const provider = event.provider && Object.values(Providers).includes(event.provider)
-        ? event.provider
-        : 'unknown';
-      const operation = event.operation || 'unknown';
-      return `${event.name}:${provider}:${operation}`;
-    }
-    return event.name;
+    return this.ring.clear();
   }
 }
 

@@ -1,7 +1,51 @@
-import React, { useState } from 'react';
+import { startAniListSignIn } from '../lib/connect';
+import React, { useRef, useState } from 'react';
 import { Providers, providerShortLabel } from '../lib/providers';
 import { anilistApi } from '../lib/anilist';
 import { ChevronRight, StarIcon } from '../components/Icons';
+
+export function extractPairingCode(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const hashRaw = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash;
+      if (hashRaw) {
+        const hashPair = new URLSearchParams(hashRaw).get('pair')?.trim();
+        if (hashPair) return hashPair;
+      }
+      const queryPair = parsed.searchParams.get('pair')?.trim();
+      if (queryPair) return queryPair;
+    } catch {
+      // Fall through to fragment/query extraction below.
+    }
+  }
+
+  const hashIndex = trimmed.indexOf('#');
+  if (hashIndex >= 0) {
+    const hashPair = new URLSearchParams(trimmed.slice(hashIndex + 1)).get('pair')?.trim();
+    if (hashPair) return hashPair;
+  }
+
+  const queryIndex = trimmed.indexOf('?');
+  if (queryIndex >= 0) {
+    const queryPart =
+      hashIndex > queryIndex
+        ? trimmed.slice(queryIndex + 1, hashIndex)
+        : trimmed.slice(queryIndex + 1);
+    const queryPair = new URLSearchParams(queryPart).get('pair')?.trim();
+    if (queryPair) return queryPair;
+  }
+
+  if (trimmed.startsWith('pair=')) {
+    const directPair = new URLSearchParams(trimmed).get('pair')?.trim();
+    if (directPair) return directPair;
+  }
+
+  return trimmed;
+}
 
 interface LoginProps {
   onLoginSuccess?: () => void;
@@ -23,6 +67,37 @@ const Login: React.FC<LoginProps> = ({
   onSwitchAccount,
 }) => {
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [pairCode, setPairCode] = useState('');
+  const [pairBusy, setPairBusy] = useState(false);
+  const [pairError, setPairError] = useState<string | null>(null);
+  const pairInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handlePairSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = extractPairingCode(pairCode);
+    if (!cleaned) {
+      setPairError('Enter the 8-character pairing code shown on your host PC.');
+      return;
+    }
+    setPairBusy(true);
+    setPairError(null);
+    try {
+      await anilistApi.claimDevicePairing(cleaned);
+      if (onLoginSuccess) {
+        onLoginSuccess();
+      } else {
+        window.location.href = '/';
+      }
+    } catch (error) {
+      setPairError(
+        error instanceof Error
+          ? error.message
+          : 'Invalid or expired pairing code. Generate a new one on your host PC.',
+      );
+    } finally {
+      setPairBusy(false);
+    }
+  };
 
   const handleLoginClick = async () => {
     setLoginError(null);
@@ -35,8 +110,7 @@ const Login: React.FC<LoginProps> = ({
       if (!ready) return;
     }
     try {
-      const authUrl = await anilistApi.getLoginUrl();
-      window.location.href = authUrl;
+      await startAniListSignIn();
     } catch (error) {
       const status = await anilistApi.getCredentialStatus();
       if (!status?.configured) {
@@ -74,9 +148,9 @@ const Login: React.FC<LoginProps> = ({
             <span>Official AniList Integration</span>
           </div>
           
-          <h1 className="text-4xl md:text-6xl font-bold text-white tracking-tight leading-tight">
+          <h1 className="title text-5xl md:text-7xl">
             Your Manga. <br />
-            <span className="text-transparent bg-clip-text bg-gradient-to-r from-primary to-purple-400">
+            <span className="text-primary">
               Everywhere.
             </span>
           </h1>
@@ -106,7 +180,7 @@ const Login: React.FC<LoginProps> = ({
               
               <button 
                 onClick={handleDemoClick}
-                className="flex items-center gap-3 px-8 py-3.5 bg-surfaceHighlight hover:bg-white/10 border border-white/10 text-white font-semibold text-sm tracking-wide rounded-full transition-all hover:scale-[1.02] active:scale-95"
+                className="btn btn-quiet flex items-center gap-3"
               >
                 <span>Try Demo Account</span>
               </button>
@@ -128,20 +202,68 @@ const Login: React.FC<LoginProps> = ({
             {loginBlocked && loginBlockMessage && (
               <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
                 <div>{loginBlockMessage}</div>
-                {onFixRedirect && (
+                {onFixRedirect ? (
                   <button
                     onClick={() => onFixRedirect?.()}
                     className="mt-2 text-xs font-semibold text-primary hover:text-white"
                   >
                     Fix redirect URL
                   </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => pairInputRef.current?.focus()}
+                    className="mt-2 text-xs font-semibold text-primary hover:text-white"
+                  >
+                    Sign in with pairing code below
+                  </button>
                 )}
               </div>
             )}
 
+            <form
+              onSubmit={handlePairSubmit}
+              className="rounded-2xl border border-white/10 bg-surfaceHighlight/40 px-4 py-4 space-y-2.5"
+            >
+              <div>
+                <p className="text-sm font-semibold text-white">
+                  Connect from another device (pairing code)
+                </p>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  Already signed in on your PC? In desktop Settings → Self-hosting → LAN Access,
+                  generate a code and enter it here (or paste the full pairing link) — no redirect URL setup required.
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  ref={pairInputRef}
+                  value={pairCode}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    const extracted = extractPairingCode(next);
+                    setPairCode(extracted !== next.trim() ? extracted : next);
+                  }}
+                  placeholder="e.g. ABCD-EFGH or pairing link"
+                  aria-label="Device pairing code"
+                  className="field flex-1 font-mono uppercase tracking-wider"
+                  autoCapitalize="characters"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+                <button
+                  type="submit"
+                  disabled={pairBusy}
+                  className="btn btn-primary shrink-0 disabled:opacity-60"
+                >
+                  {pairBusy ? 'Connecting...' : 'Pair device'}
+                </button>
+              </div>
+              {pairError && <p className="text-xs text-rose-300">{pairError}</p>}
+            </form>
+
             <div className="rounded-2xl border border-primary/30 bg-primary/10 px-4 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div>
-                <p className="text-[11px] uppercase tracking-widest text-primary/80 font-semibold">
+                <p className="text-[11px]  text-primary/80 font-semibold">
                   New here?
                 </p>
                 <p className="text-sm font-semibold text-white">
@@ -153,7 +275,7 @@ const Login: React.FC<LoginProps> = ({
               </div>
               <button
                 onClick={() => onOpenSetup?.()}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-black text-xs font-bold shadow-lg shadow-primary/30 hover:brightness-110 transition"
+                className="btn btn-primary min-h-0 h-9 px-3.5 text-xs items-center gap-2"
               >
                 Open setup guide
                 <ChevronRight className="w-3 h-3" />
@@ -168,7 +290,7 @@ const Login: React.FC<LoginProps> = ({
 
         {/* Visual Feature List */}
         <div className="flex-1 w-full max-w-md hidden md:block">
-          <div className="bg-surface/50 backdrop-blur-xl border border-white/10 rounded-2xl p-6 md:p-8 shadow-2xl space-y-6">
+          <div className="card p-6 md:p-8 space-y-6">
              <div className="flex items-start gap-4">
                 <div className="w-10 h-10 rounded-lg bg-green-500/10 flex items-center justify-center text-green-400 border border-green-500/20">
                   ⚡

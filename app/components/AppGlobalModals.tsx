@@ -1,5 +1,5 @@
 import React from 'react';
-import AniListSetupModal from './AniListSetupModal';
+import AniListConnect from './AniListConnect';
 import AniListRedirectModal from './AniListRedirectModal';
 import RestartPromptModal from './RestartPromptModal';
 import type { RedirectModalReason } from '../hooks/useRedirectGuard';
@@ -14,7 +14,7 @@ type SaveRedirectUri = (value: string) => Promise<{ ok: boolean; message?: strin
 interface AppGlobalModalsProps {
   showSetupGuide: boolean;
   onCloseSetupGuide: () => void;
-  onOpenSetupSettings: () => void;
+  onSignedIn: () => void | Promise<void>;
   showRedirectModal: boolean;
   expectedRedirectUri: string;
   configuredRedirectUri: string | null | undefined;
@@ -31,7 +31,7 @@ interface AppGlobalModalsProps {
 const AppGlobalModals: React.FC<AppGlobalModalsProps> = ({
   showSetupGuide,
   onCloseSetupGuide,
-  onOpenSetupSettings,
+  onSignedIn,
   showRedirectModal,
   expectedRedirectUri,
   configuredRedirectUri,
@@ -46,11 +46,7 @@ const AppGlobalModals: React.FC<AppGlobalModalsProps> = ({
 }) => {
   return (
     <>
-      <AniListSetupModal
-        open={showSetupGuide}
-        onClose={onCloseSetupGuide}
-        onOpenSettings={onOpenSetupSettings}
-      />
+      <AniListConnect open={showSetupGuide} onClose={onCloseSetupGuide} onSignedIn={onSignedIn} />
       <AniListRedirectModal
         open={showRedirectModal}
         expectedRedirectUri={expectedRedirectUri}

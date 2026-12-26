@@ -1,18 +1,22 @@
 import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
-import type { HonoEnv } from '../types/api.ts';
-import { jsonSuccess } from '../utils/response.ts';
+import { requireAdminOrInternalToken } from '../middleware/auth.ts';
 import { openApiHook } from '../openapi/hook.ts';
+import { createApiSuccessSchema } from '../openapi/schemas.ts';
 import {
   perfMonitor,
   type PerfEvent,
-  type PerfSummary,
   type PerfEventCategory,
+  type PerfSummary,
 } from '../services/perf-monitor.ts';
-import { Providers } from '@manverse/core';
+import type { HonoEnv } from '../types/api.ts';
+import { jsonSuccess } from '../utils/response.ts';
+import { providerEnumSchema } from '../utils/validation.ts';
 
 const perf = new OpenAPIHono<HonoEnv>({ defaultHook: openApiHook });
 
-const categorySchema = z.enum(['http', 'queue', 'scraper'] as [PerfEventCategory, ...PerfEventCategory[]]);
+const categorySchema = z.enum(
+  ['http', 'queue', 'scraper'] as [PerfEventCategory, ...PerfEventCategory[]],
+);
 const operationSchema = z.enum(['search', 'details', 'chapters', 'chapter', 'image']);
 
 const perfEventSchema: z.ZodType<PerfEvent> = z.object({
@@ -23,7 +27,7 @@ const perfEventSchema: z.ZodType<PerfEvent> = z.object({
   method: z.string().optional(),
   path: z.string().optional(),
   requestId: z.string().optional(),
-  provider: z.nativeEnum(Providers).optional(),
+  provider: providerEnumSchema.optional(),
   operation: operationSchema.optional(),
   ok: z.boolean(),
   statusCode: z.number().optional(),
@@ -56,6 +60,7 @@ const summaryRoute = createRoute({
   method: 'get',
   path: '/summary',
   tags: ['perf'],
+  middleware: [requireAdminOrInternalToken],
   request: {
     query: z.object({
       windowMs: z.coerce.number().int().min(1000).max(24 * 60 * 60 * 1000).optional(),
@@ -64,11 +69,7 @@ const summaryRoute = createRoute({
   responses: {
     200: {
       description: 'Performance summary',
-      content: {
-        'application/json': {
-          schema: perfSummarySchema,
-        },
-      },
+      content: { 'application/json': { schema: createApiSuccessSchema(perfSummarySchema) } },
     },
   },
 });
@@ -82,11 +83,12 @@ const eventsRoute = createRoute({
   method: 'get',
   path: '/events',
   tags: ['perf'],
+  middleware: [requireAdminOrInternalToken],
   request: {
     query: z.object({
       limit: z.coerce.number().int().min(1).max(1000).optional(),
       category: categorySchema.optional(),
-      provider: z.nativeEnum(Providers).optional(),
+      provider: providerEnumSchema.optional(),
       operation: operationSchema.optional(),
       windowMs: z.coerce.number().int().min(1000).max(24 * 60 * 60 * 1000).optional(),
     }),
@@ -95,9 +97,7 @@ const eventsRoute = createRoute({
     200: {
       description: 'Recent performance events',
       content: {
-        'application/json': {
-          schema: z.array(perfEventSchema),
-        },
+        'application/json': { schema: createApiSuccessSchema(z.array(perfEventSchema)) },
       },
     },
   },
@@ -105,30 +105,20 @@ const eventsRoute = createRoute({
 
 perf.openapi(eventsRoute, (c) => {
   const { limit, category, provider, operation, windowMs } = c.req.valid('query');
-  return jsonSuccess(
-    c,
-    perfMonitor.list({
-      limit,
-      category,
-      provider,
-      operation,
-      windowMs,
-    }),
-  );
+  return jsonSuccess(c, perfMonitor.list({ limit, category, provider, operation, windowMs }));
 });
 
 const clearRoute = createRoute({
   method: 'post',
   path: '/clear',
   tags: ['perf'],
+  middleware: [requireAdminOrInternalToken],
   responses: {
     200: {
       description: 'Cleared performance buffer',
       content: {
         'application/json': {
-          schema: z.object({
-            cleared: z.number(),
-          }),
+          schema: createApiSuccessSchema(z.object({ cleared: z.number() })),
         },
       },
     },

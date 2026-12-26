@@ -1,9 +1,11 @@
 PackageIdentifier: Ahm4dd.ManVerse
-PackageVersion: __VERSION__
+PackageVersion: 2.0.3
 InstallerType: nullsoft
+Scope: user
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/ahm4dd/ManVerse/releases/download/v__VERSION__/__SETUP_EXE__
-    InstallerSha256: __SHA256__
+    InstallerUrl: https://github.com/ahm4dd/ManVerse-v1b3/releases/download/v2.0.3/ManVerse_2.0.3_x64-setup.exe
+    # Pending release CI hash; update via `pnpm bump:packaging -- --version <x.y.z> --setup <path>`.
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
 ManifestType: installer
 ManifestVersion: 1.6.0

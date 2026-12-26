@@ -51,9 +51,9 @@ const TitleSchema = z.object({
 });
 
 const CoverImageSchema = z.object({
-  extraLarge: z.string().url().optional(),
-  large: z.string().url().optional(),
-  medium: z.string().url().optional(),
+  extraLarge: z.url().optional(),
+  large: z.url().optional(),
+  medium: z.url().optional(),
   color: z.string().nullable().optional(),
 });
 
@@ -160,20 +160,34 @@ export const AniListMangaSchema = z.object({
     .optional(),
   stats: z
     .object({
-      scoreDistribution: z.array(
-        z.object({
-          score: z.number(),
-          amount: z.number(),
-        }),
-      ),
-      statusDistribution: z.array(
-        z.object({
-          status: z.string(),
-          amount: z.number(),
-        }),
-      ),
+      scoreDistribution: z
+        .array(
+          z
+            .object({
+              score: z.number(),
+              amount: z.number(),
+            })
+            .nullable(),
+        )
+        .nullish()
+        .transform((v) =>
+          (v ?? []).filter((item): item is NonNullable<typeof item> => Boolean(item)),
+        ),
+      statusDistribution: z
+        .array(
+          z
+            .object({
+              status: z.string(),
+              amount: z.number(),
+            })
+            .nullable(),
+        )
+        .nullish()
+        .transform((v) =>
+          (v ?? []).filter((item): item is NonNullable<typeof item> => Boolean(item)),
+        ),
     })
-    .optional(),
+    .nullish(),
   characters: z
     .object({
       edges: z.array(CharacterEdgeSchema),
@@ -205,7 +219,7 @@ export const AniListMangaSchema = z.object({
               countryOfOrigin: z.string().nullable().optional(),
               nextAiringEpisode: NextAiringEpisodeSchema.nullable().optional(),
             })
-            .passthrough(),
+            .loose(),
         }),
       ),
     })
@@ -309,6 +323,38 @@ const StatCountrySchema = z.object({
   count: z.number(),
 });
 
+const StatScoreSchema = z.object({
+  score: z.number().nullable(),
+  count: z.number(),
+  chaptersRead: z.number().optional(),
+});
+
+const StatReleaseYearSchema = z.object({
+  releaseYear: z.number().nullable(),
+  count: z.number(),
+  meanScore: z.number().nullable().optional(),
+});
+
+const StatTagSchema = z.object({
+  tag: z.object({ name: z.string() }).nullable(),
+  count: z.number(),
+  meanScore: z.number().nullable().optional(),
+  chaptersRead: z.number().optional(),
+});
+
+const StatStaffSchema = z.object({
+  staff: z
+    .object({
+      id: z.number(),
+      name: z.object({ full: z.string().nullable().optional() }).nullable().optional(),
+      image: z.object({ medium: z.string().nullable().optional() }).nullable().optional(),
+    })
+    .nullable(),
+  count: z.number(),
+  meanScore: z.number().nullable().optional(),
+  chaptersRead: z.number().optional(),
+});
+
 export const AniListUserStatsSchema = z.object({
   stats: z
     .object({
@@ -329,6 +375,10 @@ export const AniListUserStatsSchema = z.object({
           statuses: z.array(StatStatusSchema).optional(),
           formats: z.array(StatFormatSchema).optional(),
           countries: z.array(StatCountrySchema).optional(),
+          scores: z.array(StatScoreSchema).optional(),
+          releaseYears: z.array(StatReleaseYearSchema).optional(),
+          tags: z.array(StatTagSchema).optional(),
+          staff: z.array(StatStaffSchema).optional(),
         })
         .optional(),
     })
@@ -352,7 +402,7 @@ export const AniListActivitySchema = z.object({
       }),
       coverImage: z
         .object({
-          medium: z.string().url().optional(),
+          medium: z.url().optional(),
         })
         .optional(),
     })
@@ -385,7 +435,7 @@ export const AniListNotificationSchema = z.object({
       name: z.string(),
       avatar: z
         .object({
-          medium: z.string().url().optional(),
+          medium: z.url().optional(),
         })
         .optional(),
     })
@@ -407,9 +457,9 @@ export type AniListNotification = z.infer<typeof AniListNotificationSchema>;
 // ---------- Search Results ----------
 
 export const PageInfoSchema = z.object({
-  total: z.number(),
+  total: z.number().nullable().optional(),
   currentPage: z.number(),
-  lastPage: z.number(),
+  lastPage: z.number().nullable().optional(),
   hasNextPage: z.boolean(),
   perPage: z.number(),
 });
@@ -424,13 +474,14 @@ export type SearchResult = z.infer<typeof SearchResultSchema>;
 // ---------- Error Types ----------
 
 export class AniListError extends Error {
-  constructor(
-    message: string,
-    public code?: string,
-    public statusCode?: number,
-  ) {
+  public code?: string;
+  public statusCode?: number;
+
+  constructor(message: string, code?: string, statusCode?: number) {
     super(message);
     this.name = 'AniListError';
+    this.code = code;
+    this.statusCode = statusCode;
   }
 }
 
@@ -442,12 +493,12 @@ export class AniListAuthError extends AniListError {
 }
 
 export class AniListRateLimitError extends AniListError {
-  constructor(
-    message: string,
-    public retryAfter?: number,
-  ) {
+  public retryAfter?: number;
+
+  constructor(message: string, retryAfter?: number) {
     super(message, 'RATE_LIMIT', 429);
     this.name = 'AniListRateLimitError';
+    this.retryAfter = retryAfter;
   }
 }
 

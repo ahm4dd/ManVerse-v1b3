@@ -1,5 +1,7 @@
-import { $ } from 'bun';
-import path from 'path';
+import { randomUUID } from 'node:crypto';
+import { access, copyFile, mkdir, rename, rm, unlink } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type {
   IDownloader,
   IPDFGenerator,
@@ -9,17 +11,42 @@ import type {
 } from '@manverse/core';
 import { PDFDownloaderConstants } from './constants.ts';
 
+async function fileExists(target: string): Promise<boolean> {
+  try {
+    await access(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function moveFileAtomic(source: string, destination: string): Promise<void> {
+  try {
+    await rename(source, destination);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'EXDEV') {
+      await copyFile(source, destination);
+      await unlink(source);
+      return;
+    }
+    throw error;
+  }
+}
+
 /**
- * PDFDownloader orchestrates downloading images to a temp directory,
- * generating a PDF, and cleaning up temporary files.
- *
- * Parallel downloads are supported - each chapter gets its own temp directory.
+ * PDFDownloader downloads chapter images into an isolated temp directory under
+ * os.tmpdir(), generates the PDF atomically, moves it into place, and always
+ * cleans up temp files on both success and failure.
  */
 export class PDFDownloader implements IDownloader {
-  constructor(
-    private imageDownloader: IDownloader,
-    private pdfGenerator: IPDFGenerator,
-  ) {}
+  private imageDownloader: IDownloader;
+  private pdfGenerator: IPDFGenerator;
+
+  constructor(imageDownloader: IDownloader, pdfGenerator: IPDFGenerator) {
+    this.imageDownloader = imageDownloader;
+    this.pdfGenerator = pdfGenerator;
+  }
 
   async downloadChapter(
     chapter: ManhwaChapter,
@@ -27,18 +54,11 @@ export class PDFDownloader implements IDownloader {
   ): Promise<PDFDownloadResult> {
     const startTime = Date.now();
 
-    // 0. Check if PDF already exists (Duplicate Checker)
     const expectedPdfPath = options.path.endsWith(PDFDownloaderConstants.PDF_EXTENSION)
       ? options.path
       : `${options.path}${PDFDownloaderConstants.PDF_EXTENSION}`;
 
-    // Using Bun's synchronous check for simplicity since we want to fail fast/skip fast
-    // const exists = await Bun.file(expectedPdfPath).exists(); // async way
-    // But since we are inside an async function:
-    const file = Bun.file(expectedPdfPath);
-    if ((await file.exists()) && !options.force) {
-      // Return success immediately with existing path
-      // We return empty files/errors since we skipped download
+    if ((await fileExists(expectedPdfPath)) && !options.force) {
       return {
         success: true,
         files: [],
@@ -48,75 +68,64 @@ export class PDFDownloader implements IDownloader {
       };
     }
 
-    // 1. Setup unique temp directory for this chapter
-    // Using timestamp to ensure uniqueness for parallel downloads
-    const tempId = `${Date.now()}-${Math.random().toString(36).substring(PDFDownloaderConstants.TEMP_ID_LENGTH)}`;
-    const tempDir = path.join(options.path, PDFDownloaderConstants.TEMP_DIR_NAME, tempId);
-
-    // 2. Download images to temp directory
-    const downloadResult = await this.imageDownloader.downloadChapter(chapter, {
-      ...options,
-      path: tempDir,
-    });
-
-    if (!downloadResult.success) {
-      // If download failed, still try to cleanup
-      try {
-        await $`rm -rf ${tempDir}`.quiet();
-      } catch {
-        // Ignore cleanup errors
-      }
-
-      return {
-        ...downloadResult,
-        pdfPath: '',
-        timeTakenMs: Date.now() - startTime,
-      };
-    }
-
-    // 3. Ensure output directory exists
-    await $`mkdir -p "${options.path}"`;
-
-    // 4. Generate PDF (use .pdf extension if not already present)
-    const pdfPath = options.path.endsWith(PDFDownloaderConstants.PDF_EXTENSION)
-      ? options.path
-      : `${options.path}${PDFDownloaderConstants.PDF_EXTENSION}`;
+    const tempDir = path.join(os.tmpdir(), `${PDFDownloaderConstants.TEMP_DIR_PREFIX}${randomUUID()}`);
+    const imagesDir = path.join(tempDir, 'images');
+    const tempPdfPath = path.join(tempDir, 'chapter.pdf');
+    let shouldKeepImages = false;
 
     try {
-      await this.pdfGenerator.generate(downloadResult.files, pdfPath);
-    } catch (error) {
-      const err = error instanceof Error ? error : new Error('PDF generation failed');
+      await mkdir(imagesDir, { recursive: true });
 
-      // Cleanup temp files on error
-      try {
-        await $`rm -rf ${tempDir}`.quiet();
-      } catch {
-        // Ignore cleanup errors
+      const downloadResult = await this.imageDownloader.downloadChapter(chapter, {
+        ...options,
+        path: imagesDir,
+      });
+
+      if (!downloadResult.success) {
+        return {
+          ...downloadResult,
+          pdfPath: '',
+          timeTakenMs: Date.now() - startTime,
+        };
       }
 
+      if (options.signal?.aborted) {
+        return {
+          ...downloadResult,
+          success: false,
+          errors: [...downloadResult.errors, new Error('Download aborted')],
+          pdfPath: '',
+          timeTakenMs: Date.now() - startTime,
+        };
+      }
+
+      await this.pdfGenerator.generate(downloadResult.files, tempPdfPath);
+
+      // Ensure only the parent directory of the target .pdf file exists (fixes EISDIR bug!).
+      await mkdir(path.dirname(expectedPdfPath), { recursive: true });
+      await moveFileAtomic(tempPdfPath, expectedPdfPath);
+
+      shouldKeepImages = Boolean(options.keepImages);
       return {
         ...downloadResult,
+        pdfPath: expectedPdfPath,
+        timeTakenMs: Date.now() - startTime,
+      };
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error('PDF generation failed');
+      return {
         success: false,
-        errors: [...downloadResult.errors, err],
+        files: [],
+        errors: [err],
         pdfPath: '',
         timeTakenMs: Date.now() - startTime,
       };
-    }
-
-    // 5. Cleanup temp directory (unless keepImages is true)
-    if (!options.keepImages) {
-      try {
-        await $`rm -rf ${tempDir}`.quiet();
-      } catch (error) {
-        console.warn('Failed to cleanup temp directory:', error);
-        // Don't fail the whole operation if cleanup fails
+    } finally {
+      if (!shouldKeepImages) {
+        await rm(tempDir, { recursive: true, force: true }).catch(() => {
+          // Best-effort temp cleanup.
+        });
       }
     }
-
-    return {
-      ...downloadResult,
-      pdfPath,
-      timeTakenMs: Date.now() - startTime,
-    };
   }
 }

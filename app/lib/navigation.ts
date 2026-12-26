@@ -1,3 +1,4 @@
+import { pageScroll } from './scroller';
 import type { Chapter } from '../types';
 import { allProviderOptions, type Source } from './providers';
 
@@ -16,11 +17,14 @@ export interface ReaderViewData {
   seriesId: string;
   anilistId?: string;
   providerSeriesId?: string;
+  providerMangaId?: number;
+  downloadId?: number;
   chapterNumber?: number;
   chapters?: Chapter[];
   seriesTitle?: string;
   seriesImage?: string;
   source?: Source;
+  seriesStatus?: string;
 }
 
 export interface DetailsViewData {
@@ -41,6 +45,7 @@ export type NavOptions = {
 
 export const NAV_STATE_KEY = 'manverse_nav_state_v1';
 export const HOME_STATE_KEY = 'manverse_home_state_v2';
+export const HOME_SCROLL_KEY = 'manverse_home_scroll_v1';
 export const RECOMMEND_STATE_KEY = 'manverse_recommendations_state_v1';
 
 const ALLOWED_VIEWS: ReadonlyArray<View> = [
@@ -86,6 +91,14 @@ export const toReaderViewData = (value: unknown): ReaderViewData | null => {
     seriesId: value.seriesId,
     anilistId: typeof value.anilistId === 'string' ? value.anilistId : undefined,
     providerSeriesId: typeof value.providerSeriesId === 'string' ? value.providerSeriesId : undefined,
+    providerMangaId:
+      typeof value.providerMangaId === 'number' && Number.isFinite(value.providerMangaId)
+        ? value.providerMangaId
+        : undefined,
+    downloadId:
+      typeof value.downloadId === 'number' && Number.isFinite(value.downloadId)
+        ? value.downloadId
+        : undefined,
     chapterNumber:
       typeof value.chapterNumber === 'number' && Number.isFinite(value.chapterNumber)
         ? value.chapterNumber
@@ -94,6 +107,18 @@ export const toReaderViewData = (value: unknown): ReaderViewData | null => {
     seriesTitle: typeof value.seriesTitle === 'string' ? value.seriesTitle : undefined,
     seriesImage: typeof value.seriesImage === 'string' ? value.seriesImage : undefined,
     source: isSource(value.source) ? value.source : undefined,
+    seriesStatus: typeof value.seriesStatus === 'string' ? value.seriesStatus : undefined,
+  };
+};
+
+export const sanitizeNavStateForStorage = (state: NavState): NavState => {
+  if (state.view !== 'reader' || !isRecord(state.data) || !('chapters' in state.data)) {
+    return state;
+  }
+  const { chapters: _chapters, ...rest } = state.data;
+  return {
+    ...state,
+    data: rest,
   };
 };
 
@@ -101,13 +126,7 @@ export const persistScrollForView = (view: View) => {
   if (typeof window === 'undefined') return;
   if (view === 'home') {
     try {
-      const raw = sessionStorage.getItem(HOME_STATE_KEY);
-      if (!raw) return;
-      const saved = JSON.parse(raw);
-      const scrollY = window.scrollY;
-      saved.scrollY = scrollY;
-      saved.searchScrollY = scrollY;
-      sessionStorage.setItem(HOME_STATE_KEY, JSON.stringify(saved));
+      sessionStorage.setItem(HOME_SCROLL_KEY, String(pageScroll()));
     } catch {
       // Ignore storage errors.
     }
@@ -119,7 +138,7 @@ export const persistScrollForView = (view: View) => {
       const raw = sessionStorage.getItem(RECOMMEND_STATE_KEY);
       if (!raw) return;
       const saved = JSON.parse(raw);
-      saved.scrollY = window.scrollY;
+      saved.scrollY = pageScroll();
       sessionStorage.setItem(RECOMMEND_STATE_KEY, JSON.stringify(saved));
     } catch {
       // Ignore storage errors.
@@ -140,7 +159,7 @@ export const loadStoredNavState = () => {
 export const saveNavState = (state: NavState) => {
   if (typeof window === 'undefined') return;
   try {
-    sessionStorage.setItem(NAV_STATE_KEY, JSON.stringify(state));
+    sessionStorage.setItem(NAV_STATE_KEY, JSON.stringify(sanitizeNavStateForStorage(state)));
   } catch {
     // Ignore storage errors.
   }
@@ -168,6 +187,12 @@ export const buildUrl = (view: View, data?: unknown) => {
     if (readerData?.seriesId) params.set('seriesId', readerData.seriesId);
     if (readerData?.anilistId) params.set('anilistId', readerData.anilistId);
     if (readerData?.providerSeriesId) params.set('providerSeriesId', readerData.providerSeriesId);
+    if (readerData?.providerMangaId !== undefined) {
+      params.set('providerMangaId', String(readerData.providerMangaId));
+    }
+    if (readerData?.downloadId !== undefined) {
+      params.set('downloadId', String(readerData.downloadId));
+    }
     if (readerData?.chapterNumber !== undefined) params.set('chapterNumber', String(readerData.chapterNumber));
     if (readerData?.source) params.set('source', readerData.source);
   }
@@ -205,6 +230,10 @@ export const parseRouteFromParams = (params: URLSearchParams): ParsedRoute => {
     if (!chapterId || !seriesId) return { view: 'home' };
     const chapterNumberRaw = params.get('chapterNumber');
     const chapterNumber = chapterNumberRaw ? Number(chapterNumberRaw) : undefined;
+    const providerMangaIdRaw = params.get('providerMangaId');
+    const providerMangaId = providerMangaIdRaw ? Number(providerMangaIdRaw) : undefined;
+    const downloadIdRaw = params.get('downloadId');
+    const downloadId = downloadIdRaw ? Number(downloadIdRaw) : undefined;
     const sourceParam = params.get('source');
     const source =
       sourceParam === 'AniList'
@@ -219,6 +248,8 @@ export const parseRouteFromParams = (params: URLSearchParams): ParsedRoute => {
         seriesId,
         anilistId: params.get('anilistId') || undefined,
         providerSeriesId: params.get('providerSeriesId') || undefined,
+        providerMangaId: Number.isFinite(providerMangaId) ? providerMangaId : undefined,
+        downloadId: Number.isFinite(downloadId) ? downloadId : undefined,
         chapterNumber: Number.isFinite(chapterNumber) ? chapterNumber : undefined,
         source,
       },

@@ -1,99 +1,165 @@
-import { Providers, type Manhwa, type ManhwaChapter, type SearchResult } from '@manverse/core';
 import {
+  ProviderMetadata,
+  Providers,
+  isAllowedImageUrl,
+  isAllowedProviderUrl,
+  type Manhwa,
+  type ManhwaChapter,
+  type ProviderType,
+  type SearchResult,
+} from '@manverse/core';
+import {
+  clearScraperCache,
+  deleteScraperCacheEntry,
+  getScraperCacheEntry,
+  setScraperCacheEntry,
+} from '@manverse/database';
+import {
+  BrowserPool,
+  ProviderHttpClient,
+  ScraperError,
   ScraperFactory,
-  ScraperCache,
-  asuraScansConfig,
-  mangaggConfig,
-  mangafireConfig,
-  toonilyConfig,
-  type ScraperConfig,
+  createPageSolver,
+  isCloudflareChallenge,
+  statusError,
+  type IProviderScraper,
+  type ScrapeContext,
 } from '@manverse/scrapers';
-import puppeteer, { type Browser, type Page, type HTTPRequest } from 'puppeteer';
-import { MemoryCache } from '../utils/cache.ts';
+import { LruCache } from '../utils/cache.ts';
 import { scraperQueue, type ScraperOperation } from './scraper-queue.ts';
 
-type Provider = typeof Providers[keyof typeof Providers];
-
-const DEFAULT_VIEWPORT = { width: 1366, height: 768 };
-const BLOCKED_RESOURCE_TYPES = new Set(['image', 'stylesheet', 'font', 'media']);
-const DEFAULT_CACHE_TTL_MS = {
+const MEMORY_TTL_MS = {
   search: 5 * 60 * 1000,
   details: 20 * 60 * 1000,
   chapter: 20 * 60 * 1000,
 };
-const DISK_CACHE_TTL_MS = {
+
+const PERSISTENT_TTL_MS = {
   search: 30 * 60 * 1000,
   details: 4 * 60 * 60 * 1000,
   chapter: 12 * 60 * 60 * 1000,
 };
 
-type PageOptions = {
-  blockResources?: boolean;
-  allowImages?: boolean;
-  signal?: AbortSignal;
-  hardTimeoutMs?: number;
-};
+const MAX_CONCURRENT_IMAGE_FETCHES_PER_PROVIDER = 6;
 
-interface Scraper {
-  config: ScraperConfig;
-  search(consumet: boolean, page: Page, term: string, pageNumber?: number): Promise<SearchResult>;
-  checkManhwa(page: Page, url: string): Promise<Manhwa>;
-  checkManhwaChapter(page: Page, url: string): Promise<ManhwaChapter>;
+export type CacheLoadSource = 'memory' | 'disk' | 'live';
+
+interface ImageSlotWaiter {
+  resolve: (release: () => void) => void;
+  reject: (reason?: unknown) => void;
+  cleanup?: () => void;
 }
 
-const DEFAULT_PAGE_HARD_TIMEOUT_MS = Number(Bun.env.PUPPETEER_PAGE_HARD_TIMEOUT_MS) || 120000;
-const DEFAULT_PAGE_STALE_TIMEOUT_MS = Number(Bun.env.PUPPETEER_PAGE_STALE_TIMEOUT_MS) || 180000;
-const DEFAULT_PAGE_CLOSE_TIMEOUT_MS = Number(Bun.env.PUPPETEER_PAGE_CLOSE_TIMEOUT_MS) || 2000;
-const DEFAULT_RETRY_DELAY_MS = Number(Bun.env.SCRAPER_RETRY_DELAY_MS) || 250;
+class ProviderImageLimiter {
+  private readonly maxConcurrent: number;
+  private active = new Map<ProviderType, number>();
+  private queues = new Map<ProviderType, ImageSlotWaiter[]>();
 
-const TRANSIENT_ERROR_PATTERNS = [
-  /execution context was destroyed/i,
-  /attempted to use detached frame/i,
-  /target closed/i,
-  /cannot find context with specified id/i,
-  /navigation failed because browser has disconnected/i,
-  /protocol error/i,
-];
+  constructor(maxConcurrent: number) {
+    this.maxConcurrent = Math.max(1, maxConcurrent);
+  }
 
-function getLaunchArgs(): string[] {
-  const args = [
-    '--no-sandbox',
-    '--disable-setuid-sandbox',
-    '--disable-dev-shm-usage',
-    '--disable-blink-features=AutomationControlled',
-    '--lang=en-US,en',
-  ];
-  if (Bun.env.PUPPETEER_ALLOW_DEVTOOLS !== 'true') {
-    args.push('--disable-devtools');
-    args.push('--disable-features=DevToolsService');
+  private createRelease(provider: ProviderType): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const queue = this.queues.get(provider);
+      const next = queue?.shift();
+      if (next) {
+        next.cleanup?.();
+        next.resolve(this.createRelease(provider));
+        return;
+      }
+      const current = this.active.get(provider) ?? 0;
+      if (current <= 1) {
+        this.active.delete(provider);
+      } else {
+        this.active.set(provider, current - 1);
+      }
+    };
   }
-  if (Bun.env.PUPPETEER_DISABLE_GPU === 'true') {
-    args.push('--disable-gpu');
+
+  acquire(provider: ProviderType, signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) {
+      return Promise.reject(new ScraperError('ABORTED', 'Image fetch aborted', { provider }));
+    }
+
+    const current = this.active.get(provider) ?? 0;
+    if (current < this.maxConcurrent) {
+      this.active.set(provider, current + 1);
+      return Promise.resolve(this.createRelease(provider));
+    }
+
+    return new Promise<() => void>((resolve, reject) => {
+      let queue = this.queues.get(provider);
+      if (!queue) {
+        queue = [];
+        this.queues.set(provider, queue);
+      }
+
+      const waiter: ImageSlotWaiter = { resolve, reject };
+      if (signal) {
+        const onAbort = () => {
+          const idx = queue.indexOf(waiter);
+          if (idx >= 0) queue.splice(idx, 1);
+          reject(new ScraperError('ABORTED', 'Image fetch aborted', { provider }));
+        };
+        waiter.cleanup = () => signal.removeEventListener('abort', onAbort);
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      queue.push(waiter);
+    });
   }
-  return args;
+}
+
+export const ALLOWED_RASTER_IMAGE_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+
+function normalizeContentType(raw: string | null): string {
+  return (raw ?? '').split(';')[0].trim().toLowerCase();
+}
+
+function isSolverConnectionError(error: unknown): boolean {
+  if (error instanceof ScraperError && error.code === 'BROWSER_UNAVAILABLE') {
+    return true;
+  }
+  if (error instanceof TypeError) {
+    return true;
+  }
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return (
+    code === 'ECONNREFUSED' ||
+    code === 'ENOTFOUND' ||
+    code === 'ECONNRESET' ||
+    code === 'EHOSTUNREACH'
+  );
+}
+
+export interface ImageStreamResult {
+  stream: ReadableStream<Uint8Array>;
+  contentType: string;
+  contentLength: string | null;
 }
 
 export class ScraperService {
-  private static browser: Browser | null = null;
-  private static browserInit: Promise<Browser> | null = null;
-  private static scrapers = new Map<Provider, Scraper>();
-  private static cache = new MemoryCache();
-  private static diskCaches = new Map<string, ScraperCache>();
-  private static activePages = new Map<Page, { startedAt: number; provider: Provider }>();
+  private static browserPool = new BrowserPool();
+  // FlareSolverr unless MANVERSE_SOLVER says otherwise; used only after a challenge.
+  private static pageSolver = createPageSolver();
 
-  private static getDiskCache(
-    provider: Provider,
-    operation: 'search' | 'details' | 'chapter',
-  ): ScraperCache {
-    const key = `${provider}:${operation}`;
-    const existing = ScraperService.diskCaches.get(key);
-    if (existing) return existing;
-    const cache = new ScraperCache(
-      ['api-scraper', provider, operation].join('/'),
-    );
-    ScraperService.diskCaches.set(key, cache);
-    return cache;
+  static getPageSolverId(): string | undefined {
+    return ScraperService.pageSolver?.id;
   }
+  private static memoryCache = new LruCache({ maxEntries: 1000, sweepIntervalMs: 5 * 60 * 1000 });
+  private static scrapers = new Map<ProviderType, IProviderScraper>();
+  private static httpClients = new Map<ProviderType, ProviderHttpClient>();
+  private static imageLimiter = new ProviderImageLimiter(MAX_CONCURRENT_IMAGE_FETCHES_PER_PROVIDER);
 
   private static isValidSearchResult(result: SearchResult): boolean {
     if (!result?.results?.length) return false;
@@ -104,11 +170,11 @@ export class ScraperService {
     return Boolean(result?.title && result?.chapters?.length);
   }
 
-  private static shouldCacheChapter(provider: Provider, result: ManhwaChapter): boolean {
+  private static shouldCacheChapter(provider: ProviderType, result: ManhwaChapter): boolean {
     if (!result?.length) return false;
     const urls = result
       .map((page) => page.img)
-      .filter((src) => typeof src === 'string' && /^https?:\/\//i.test(src));
+      .filter((src) => typeof src === 'string' && /^https:\/\//i.test(src));
     const unique = new Set(urls.map((src) => src.trim()).filter(Boolean));
     if (unique.size === 0) return false;
     if (provider === Providers.MangaFire && unique.size < 2) {
@@ -117,17 +183,72 @@ export class ScraperService {
     return true;
   }
 
+  static getBrowserPool(): BrowserPool {
+    return ScraperService.browserPool;
+  }
+
+  static getHttpClient(provider: ProviderType): ProviderHttpClient {
+    let client = ScraperService.httpClients.get(provider);
+    if (!client) {
+      const meta = ProviderMetadata[provider];
+      client = new ProviderHttpClient({
+        provider,
+        defaultReferer: meta.referer,
+      });
+      ScraperService.httpClients.set(provider, client);
+    }
+    return client;
+  }
+
+  static getHttpClientHeaders(provider: ProviderType, targetUrl: string): Record<string, string> {
+    const client = ScraperService.getHttpClient(provider);
+    const meta = ProviderMetadata[provider];
+    const headers: Record<string, string> = {
+      'User-Agent': client.getUserAgent(),
+      Referer: meta.referer,
+    };
+    const cookie = client.cookieJar.getCookieHeader(targetUrl);
+    if (cookie) {
+      headers.Cookie = cookie;
+    }
+    return headers;
+  }
+
+  private getScraper(provider: ProviderType): IProviderScraper {
+    let scraper = ScraperService.scrapers.get(provider);
+    if (!scraper) {
+      scraper = ScraperFactory.createScraper(provider);
+      ScraperService.scrapers.set(provider, scraper);
+    }
+    return scraper;
+  }
+
+  private createContext(
+    provider: ProviderType,
+    signal?: AbortSignal,
+    timeoutMs = 20_000,
+  ): ScrapeContext {
+    return {
+      http: ScraperService.getHttpClient(provider),
+      browser: ScraperService.browserPool,
+      solver: ScraperService.pageSolver,
+      signal,
+      timeoutMs,
+    };
+  }
+
   static clearCache(options?: {
-    provider?: Provider;
+    provider?: ProviderType;
     operation?: 'search' | 'details' | 'chapter';
   }): { memory: number; disk: number } {
     const provider = options?.provider;
     const operation = options?.operation;
+
     let memory = 0;
     if (!provider && !operation) {
-      memory = ScraperService.cache.clearAll();
+      memory = ScraperService.memoryCache.clearAll();
     } else {
-      memory = ScraperService.cache.clearMatching((key) => {
+      memory = ScraperService.memoryCache.clearMatching((key) => {
         if (!key.startsWith('provider:')) return false;
         if (provider && !key.startsWith(`provider:${provider}:`)) return false;
         if (operation && !key.includes(`:${operation}:`)) return false;
@@ -136,542 +257,355 @@ export class ScraperService {
     }
 
     let disk = 0;
-    const providers = Object.values(Providers) as Provider[];
-    const operations: Array<'search' | 'details' | 'chapter'> = ['search', 'details', 'chapter'];
-
-    const clearFor = (targetProvider: Provider, targetOperation: typeof operations[number]) => {
-      const cache = ScraperService.getDiskCache(targetProvider, targetOperation);
-      disk += cache.clear();
-    };
-
-    if (provider && operation) {
-      clearFor(provider, operation);
-    } else if (provider) {
-      operations.forEach((op) => clearFor(provider, op));
-    } else if (operation) {
-      providers.forEach((prov) => clearFor(prov, operation));
-    } else {
-      const legacyCache = new ScraperCache('api-scraper');
-      disk += legacyCache.clear();
-      providers.forEach((prov) => operations.forEach((op) => clearFor(prov, op)));
+    try {
+      disk = clearScraperCache({ provider, operation });
+    } catch {
+      // If DB is not initialized yet during shutdown/tests, return 0 cleared disk rows.
+      disk = 0;
     }
 
     return { memory, disk };
   }
 
-  private static async safeClosePage(page: Page): Promise<void> {
-    if (page.isClosed()) return;
-    try {
-      await Promise.race([
-        page.close(),
-        new Promise<void>((resolve) => {
-          setTimeout(resolve, DEFAULT_PAGE_CLOSE_TIMEOUT_MS);
-        }),
-      ]);
-    } catch {
-      // Ignore close errors.
-    }
-  }
-
-  private static cleanupStalePages(): void {
-    if (ScraperService.activePages.size === 0) return;
-    const now = Date.now();
-    for (const [page, info] of ScraperService.activePages.entries()) {
-      if (now - info.startedAt < DEFAULT_PAGE_STALE_TIMEOUT_MS) continue;
-      ScraperService.activePages.delete(page);
-      void ScraperService.safeClosePage(page);
-    }
-  }
-
-  private async getBrowser(): Promise<Browser> {
-    if (ScraperService.browser) {
-      return ScraperService.browser;
-    }
-    if (ScraperService.browserInit) {
-      return ScraperService.browserInit;
-    }
-
-    const executablePath = Bun.env.PUPPETEER_EXECUTABLE_PATH;
-    const launchPromise = puppeteer.launch({
-      headless: Bun.env.PUPPETEER_HEADLESS === 'false' ? false : 'new',
-      executablePath: executablePath && executablePath.trim().length > 0 ? executablePath : undefined,
-      args: getLaunchArgs(),
-    });
-    ScraperService.browserInit = launchPromise;
-    try {
-      const browser = await launchPromise;
-      ScraperService.browser = browser;
-      return browser;
-    } finally {
-      ScraperService.browserInit = null;
-    }
-  }
-
-  private getScraper(provider: Provider): Scraper {
-    const existing = ScraperService.scrapers.get(provider);
-    if (existing) {
-      return existing;
-    }
-
-    let config = asuraScansConfig;
-    if (provider === Providers.Toonily) {
-      config = toonilyConfig;
-    } else if (provider === Providers.MangaGG) {
-      config = mangaggConfig;
-    } else if (provider === Providers.MangaFire) {
-      config = mangafireConfig;
-    }
-    const scraper = ScraperFactory.createScraper(provider, config);
-    ScraperService.scrapers.set(provider, scraper);
-    return scraper;
-  }
-
-  private async withPage<T>(
-    provider: Provider,
-    handler: (page: Page, scraper: Scraper) => Promise<T>,
-    options?: PageOptions,
-  ): Promise<T> {
-    const browser = await this.getBrowser();
-    const scraper = this.getScraper(provider);
-    ScraperService.cleanupStalePages();
-    const page = await browser.newPage();
-    ScraperService.activePages.set(page, { startedAt: Date.now(), provider });
-
-    const configuredTimeout = scraper.config.timeout ?? DEFAULT_PAGE_HARD_TIMEOUT_MS;
-    const hardTimeoutMs = Math.min(
-      options?.hardTimeoutMs ?? Math.max(15000, configuredTimeout + 5000),
-      DEFAULT_PAGE_HARD_TIMEOUT_MS,
-    );
-    const effectiveTimeoutMs = Math.max(
-      5000,
-      Math.min(configuredTimeout, hardTimeoutMs - 1000),
-    );
-    const hardTimeoutId = setTimeout(() => {
-      if (!ScraperService.activePages.has(page)) return;
-      ScraperService.activePages.delete(page);
-      void ScraperService.safeClosePage(page);
-    }, hardTimeoutMs);
-
-    const abortHandler = () => {
-      if (!ScraperService.activePages.has(page)) return;
-      ScraperService.activePages.delete(page);
-      void ScraperService.safeClosePage(page);
-    };
-
-    try {
-      if (options?.signal) {
-        if (options.signal.aborted) {
-          throw new Error('Request aborted');
-        }
-        options.signal.addEventListener('abort', abortHandler, { once: true });
+  private async runWithTwoTierCacheWithSource<T>(options: {
+    cacheKey: string;
+    provider: ProviderType;
+    operation: 'search' | 'details' | 'chapter';
+    memoryTtlMs: number;
+    persistentTtlMs: number;
+    refresh?: boolean;
+    signal?: AbortSignal;
+    validate: (value: T) => boolean;
+    loader: (sharedSignal: AbortSignal) => Promise<T>;
+  }): Promise<{ value: T; source: CacheLoadSource }> {
+    if (!options.refresh) {
+      // Tier 1: RAM LRU ALWAYS checked before SQLite!
+      const memHit = ScraperService.memoryCache.get<T>(options.cacheKey);
+      if (memHit !== null && options.validate(memHit)) {
+        return { value: memHit, source: 'memory' };
       }
-      await page.setViewport(DEFAULT_VIEWPORT);
-      await page.setCacheEnabled(true);
-      await page.evaluateOnNewDocument(() => {
-        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-        Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
-        Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
-        Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
-        Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 8 });
-        Object.defineProperty(navigator, 'deviceMemory', { get: () => 8 });
-        Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0 });
-        const originalQuery = window.navigator.permissions.query.bind(window.navigator.permissions);
-        window.navigator.permissions.query = (parameters) => {
-          if (parameters && parameters.name === 'notifications') {
-            return Promise.resolve({ state: Notification.permission });
-          }
-          return originalQuery(parameters);
-        };
-        const getParameter = WebGLRenderingContext.prototype.getParameter;
-        WebGLRenderingContext.prototype.getParameter = function (parameter) {
-          if (parameter === 37445) return 'Intel Inc.';
-          if (parameter === 37446) return 'Intel Iris OpenGL Engine';
-          return getParameter.call(this, parameter);
-        };
-        const chrome = (window as typeof window & { chrome?: Record<string, unknown> }).chrome;
-        if (!chrome) {
-          (window as typeof window & { chrome: Record<string, unknown> }).chrome = { runtime: {} };
-        }
-      });
-      await page.setBypassCSP(true);
-      if (options?.blockResources) {
-        const safelyResolveRequest = (
-          request: HTTPRequest,
-          action: 'continue' | 'abort',
-        ) => {
-          try {
-            if (request.isInterceptResolutionHandled()) {
-              return;
-            }
-            const state = request.interceptResolutionState();
-            if (state?.action === 'already-handled' || state?.action === 'disabled') {
-              return;
-            }
-            const pending = action === 'abort' ? request.abort() : request.continue();
-            if (pending && typeof pending.catch === 'function') {
-              pending.catch(() => {
-                // Ignore late interception races.
-              });
-            }
-          } catch {
-            // Ignore interception races.
-          }
-        };
-        await page.setRequestInterception(true);
-        page.on('request', (request) => {
-          const type = request.resourceType();
-          if (type === 'image' && options.allowImages) {
-            safelyResolveRequest(request, 'continue');
-            return;
-          }
-          if (BLOCKED_RESOURCE_TYPES.has(type)) {
-            safelyResolveRequest(request, 'abort');
-            return;
-          }
-          safelyResolveRequest(request, 'continue');
-        });
+      if (memHit !== null) {
+        ScraperService.memoryCache.delete(options.cacheKey);
       }
-      page.setDefaultNavigationTimeout(effectiveTimeoutMs);
-      page.setDefaultTimeout(effectiveTimeoutMs);
-      if (scraper.config.headers?.userAgent) {
-        await page.setUserAgent(scraper.config.headers.userAgent);
-      }
-      const extraHeaders: Record<string, string> = {
-        'Accept-Language': 'en-US,en;q=0.9',
-      };
-      if (scraper.config.headers?.referer) {
-        extraHeaders.Referer = scraper.config.headers.referer;
-      }
-      await page.setExtraHTTPHeaders(extraHeaders);
-      return await handler(page, scraper);
-    } finally {
-      if (options?.signal) {
-        options.signal.removeEventListener('abort', abortHandler);
-      }
-      clearTimeout(hardTimeoutId);
-      ScraperService.activePages.delete(page);
-      await ScraperService.safeClosePage(page);
-    }
-  }
 
-  private async runQueued<T>(
-    provider: Provider,
-    operation: ScraperOperation,
-    run: () => Promise<T>,
-    signal?: AbortSignal,
-  ): Promise<T> {
-    return scraperQueue.enqueue(provider, operation, run, signal);
-  }
-
-  private isRetryableError(error: unknown, operation: ScraperOperation): boolean {
-    if (operation === 'image') return false;
-    if (!error || typeof error !== 'object') return false;
-    const err = error as Error & { message?: string };
-    const message = err.message || '';
-    if (!message) return false;
-    if (/request aborted/i.test(message)) return false;
-    if (operation === 'chapter' && /no chapter images found/i.test(message)) return true;
-    return TRANSIENT_ERROR_PATTERNS.some((pattern) => pattern.test(message));
-  }
-
-  private async runQueuedWithRetry<T>(
-    provider: Provider,
-    operation: ScraperOperation,
-    run: () => Promise<T>,
-    signal?: AbortSignal,
-    maxAttempts = 2,
-  ): Promise<T> {
-    let attempt = 0;
-    let lastError: unknown;
-    const safeAttempts = Math.max(1, maxAttempts);
-
-    while (attempt < safeAttempts) {
-      attempt += 1;
+      // Tier 2: SQLite scraper_cache.
       try {
-        return await this.runQueued(provider, operation, run, signal);
-      } catch (error) {
-        lastError = error;
-        if (signal?.aborted || attempt >= safeAttempts || !this.isRetryableError(error, operation)) {
-          throw error;
+        const dbHit = getScraperCacheEntry<T>(options.cacheKey);
+        if (dbHit && options.validate(dbHit.payload)) {
+          ScraperService.memoryCache.set(options.cacheKey, dbHit.payload, options.memoryTtlMs);
+          return { value: dbHit.payload, source: 'disk' };
         }
-        const delayMs = Math.min(
-          1000,
-          DEFAULT_RETRY_DELAY_MS * attempt + Math.floor(Math.random() * 120),
-        );
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        if (dbHit) {
+          deleteScraperCacheEntry(options.cacheKey);
+        }
+      } catch {
+        // Proceed to live scrape if persistent cache is unavailable.
       }
     }
 
-    throw lastError instanceof Error
-      ? lastError
-      : new Error('Scraper request failed after retries');
+    let loadedFromUpstream = false;
+    const lane = options.provider === Providers.MangaFire ? 'browser' : 'http';
+    const value = await ScraperService.memoryCache.getOrLoad<T>(
+      options.cacheKey,
+      options.memoryTtlMs,
+      async (sharedSignal) => {
+        loadedFromUpstream = true;
+        const result = await scraperQueue.enqueue(
+          options.provider,
+          options.operation as ScraperOperation,
+          () => options.loader(sharedSignal),
+          sharedSignal,
+          lane,
+        );
+
+        if (options.validate(result)) {
+          try {
+            setScraperCacheEntry({
+              key: options.cacheKey,
+              provider: options.provider,
+              operation: options.operation,
+              payload: result,
+              ttlMs: options.persistentTtlMs,
+            });
+          } catch {
+            // Non-fatal: still return live result if SQLite write fails.
+          }
+        }
+
+        return result;
+      },
+      {
+        signal: options.signal,
+        forceRefresh: options.refresh,
+        validate: options.validate,
+      },
+    );
+
+    return { value, source: loadedFromUpstream ? 'live' : 'memory' };
+  }
+
+  private async runWithTwoTierCache<T>(options: {
+    cacheKey: string;
+    provider: ProviderType;
+    operation: 'search' | 'details' | 'chapter';
+    memoryTtlMs: number;
+    persistentTtlMs: number;
+    refresh?: boolean;
+    signal?: AbortSignal;
+    validate: (value: T) => boolean;
+    loader: (sharedSignal: AbortSignal) => Promise<T>;
+  }): Promise<T> {
+    const { value } = await this.runWithTwoTierCacheWithSource(options);
+    return value;
   }
 
   async search(
     query: string,
     page = 1,
-    provider: Provider = Providers.AsuraScans,
+    provider: ProviderType = Providers.AsuraScans,
     options?: { refresh?: boolean; signal?: AbortSignal },
   ): Promise<SearchResult> {
     const normalizedQuery = query.trim().toLowerCase();
     const cacheKey = `provider:${provider}:search:${normalizedQuery}:${page}`;
-    const diskCache = ScraperService.getDiskCache(provider, 'search');
-    if (!options?.refresh) {
-      const memoryCached = ScraperService.cache.get<SearchResult>(cacheKey);
-      if (memoryCached && ScraperService.isValidSearchResult(memoryCached)) {
-        return memoryCached;
-      }
-      if (memoryCached) {
-        ScraperService.cache.delete(cacheKey);
-      }
-    }
-    if (!options?.refresh) {
-      const diskCached = diskCache.get<SearchResult>(cacheKey);
-      const hasResults = diskCached?.results?.length;
-      if (diskCached && hasResults && ScraperService.isValidSearchResult(diskCached)) {
-        await ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.search, async () => diskCached);
-        return diskCached;
-      }
-      if (diskCached && !ScraperService.isValidSearchResult(diskCached)) {
-        diskCache.delete(cacheKey);
-      }
-    }
-    return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.search, async () => {
-      const result = await this.runQueuedWithRetry(
-        provider,
-        'search',
-        () =>
-          this.withPage(
-            provider,
-            (pageInstance, scraper) => scraper.search(false, pageInstance, query, page),
-            {
-              blockResources: provider !== Providers.MangaFire,
-              signal: options?.signal,
-              hardTimeoutMs: 20000,
-            },
-          ),
-        options?.signal,
-        2,
-      );
-      const shouldCache = ScraperService.isValidSearchResult(result);
-      if (shouldCache) {
-        diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.search);
-      } else {
-        ScraperService.cache.delete(cacheKey);
-      }
-      return result;
+    const scraper = this.getScraper(provider);
+
+    return this.runWithTwoTierCache<SearchResult>({
+      cacheKey,
+      provider,
+      operation: 'search',
+      memoryTtlMs: MEMORY_TTL_MS.search,
+      persistentTtlMs: PERSISTENT_TTL_MS.search,
+      refresh: options?.refresh,
+      signal: options?.signal,
+      validate: (value) => ScraperService.isValidSearchResult(value),
+      loader: (sharedSignal) =>
+        scraper.search(this.createContext(provider, sharedSignal, 20_000), query, page),
     });
+  }
+
+  async getSeriesDetailsWithSource(
+    id: string,
+    provider: ProviderType = Providers.AsuraScans,
+    options?: { refresh?: boolean; signal?: AbortSignal },
+  ): Promise<{ details: Manhwa; source: CacheLoadSource }> {
+    const trimmed = id.trim();
+    if (!isAllowedProviderUrl(trimmed, provider)) {
+      throw new ScraperError('INVALID_URL', `Invalid or disallowed series URL for ${provider}`, {
+        provider,
+        url: trimmed,
+      });
+    }
+
+    const cacheKey = `provider:${provider}:details:${trimmed}`;
+    const scraper = this.getScraper(provider);
+    const timeoutMs = provider === Providers.MangaFire ? 75_000 : 45_000;
+
+    const { value, source } = await this.runWithTwoTierCacheWithSource<Manhwa>({
+      cacheKey,
+      provider,
+      operation: 'details',
+      memoryTtlMs: MEMORY_TTL_MS.details,
+      persistentTtlMs: PERSISTENT_TTL_MS.details,
+      refresh: options?.refresh,
+      signal: options?.signal,
+      validate: (value) => ScraperService.isValidDetails(value),
+      loader: (sharedSignal) =>
+        scraper.getSeriesDetails(this.createContext(provider, sharedSignal, timeoutMs), trimmed),
+    });
+
+    return { details: value, source };
   }
 
   async getSeriesDetails(
     id: string,
-    provider: Provider = Providers.AsuraScans,
+    provider: ProviderType = Providers.AsuraScans,
     options?: { refresh?: boolean; signal?: AbortSignal },
   ): Promise<Manhwa> {
-    const cacheKey = `provider:${provider}:details:${id.trim()}`;
-    const diskCache = ScraperService.getDiskCache(provider, 'details');
-    if (!options?.refresh) {
-      const memoryCached = ScraperService.cache.get<Manhwa>(cacheKey);
-      if (memoryCached && ScraperService.isValidDetails(memoryCached)) {
-        return memoryCached;
-      }
-      if (memoryCached) {
-        ScraperService.cache.delete(cacheKey);
-      }
-      const diskCached = diskCache.get<Manhwa>(cacheKey);
-      if (diskCached && ScraperService.isValidDetails(diskCached)) {
-        await ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.details, async () => diskCached);
-        return diskCached;
-      }
-      if (diskCached && !ScraperService.isValidDetails(diskCached)) {
-        diskCache.delete(cacheKey);
-      }
-    }
-    return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.details, async () => {
-      const result = await this.runQueuedWithRetry(
-        provider,
-        'details',
-        () =>
-          this.withPage(
-            provider,
-            (pageInstance, scraper) => scraper.checkManhwa(pageInstance, id),
-            {
-              blockResources: provider !== Providers.MangaFire,
-              signal: options?.signal,
-              hardTimeoutMs: 25000,
-            },
-          ),
-        options?.signal,
-        2,
-      );
-      const shouldCache = ScraperService.isValidDetails(result);
-      if (shouldCache) {
-        diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.details);
-      } else {
-        ScraperService.cache.delete(cacheKey);
-      }
-      return result;
-    });
+    const { details } = await this.getSeriesDetailsWithSource(id, provider, options);
+    return details;
   }
 
   async getChapterImages(
     id: string,
-    provider: Provider = Providers.AsuraScans,
+    provider: ProviderType = Providers.AsuraScans,
     options?: { refresh?: boolean; signal?: AbortSignal },
   ): Promise<ManhwaChapter> {
-    const cacheKey = `provider:${provider}:chapter:${id.trim()}`;
-    const diskCache = ScraperService.getDiskCache(provider, 'chapter');
-    if (!options?.refresh) {
-      const diskCached = diskCache.get<ManhwaChapter>(cacheKey);
-      if (diskCached && ScraperService.shouldCacheChapter(provider, diskCached)) {
-        await ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.chapter, async () => diskCached);
-        return diskCached;
-      }
-      if (diskCached && !ScraperService.shouldCacheChapter(provider, diskCached)) {
-        diskCache.delete(cacheKey);
-      }
-    }
-    return ScraperService.cache.getOrLoad(cacheKey, DEFAULT_CACHE_TTL_MS.chapter, async () => {
-      const result = await this.runQueuedWithRetry(
+    const trimmed = id.trim();
+    if (!isAllowedProviderUrl(trimmed, provider)) {
+      throw new ScraperError('INVALID_URL', `Invalid or disallowed chapter URL for ${provider}`, {
         provider,
-        'chapter',
-        () =>
-          this.withPage(
+        url: trimmed,
+      });
+    }
+
+    const cacheKey = `provider:${provider}:chapter:${trimmed}`;
+    const scraper = this.getScraper(provider);
+
+    return this.runWithTwoTierCache<ManhwaChapter>({
+      cacheKey,
+      provider,
+      operation: 'chapter',
+      memoryTtlMs: MEMORY_TTL_MS.chapter,
+      persistentTtlMs: PERSISTENT_TTL_MS.chapter,
+      refresh: options?.refresh,
+      signal: options?.signal,
+      validate: (value) => ScraperService.shouldCacheChapter(provider, value),
+      loader: async (sharedSignal) => {
+        const pages = await scraper.getChapterPages(
+          this.createContext(provider, sharedSignal, 25_000),
+          trimmed,
+        );
+        if (!pages.length) {
+          throw new ScraperError('PARSE_ERROR', 'No chapter images found', {
             provider,
-            async (pageInstance, scraper) => {
-              const pages = await scraper.checkManhwaChapter(pageInstance, id);
-              if (provider === Providers.MangaFire && pages.length === 0) {
-                throw new Error('No chapter images found');
-              }
-              return pages;
-            },
-            {
-              blockResources: provider !== Providers.MangaFire,
-              signal: options?.signal,
-              hardTimeoutMs: provider === Providers.MangaFire ? 35000 : 25000,
-            },
-          ),
-        options?.signal,
-        provider === Providers.MangaFire ? 3 : 2,
-      );
-      if (!result.length) {
-        throw new Error('No chapter images found');
-      }
-      if (ScraperService.shouldCacheChapter(provider, result)) {
-        diskCache.set(cacheKey, result, DISK_CACHE_TTL_MS.chapter);
-      } else {
-        ScraperService.cache.delete(cacheKey);
-      }
-      return result;
+            url: trimmed,
+          });
+        }
+        return pages;
+      },
     });
   }
 
-  async fetchImage(
+  /** The whole image, for callers that write it to disk. */
+  async fetchImageBytes(
     url: string,
-    provider: Provider = Providers.AsuraScans,
+    provider: ProviderType,
     referer?: string,
-    options?: { signal?: AbortSignal },
-  ): Promise<{ buffer: Uint8Array; contentType: string | null }> {
-    return this.runQueued(
-      provider,
-      'image',
-      async () => {
-        const browser = await this.getBrowser();
-        const scraper = this.getScraper(provider);
-        ScraperService.cleanupStalePages();
-        const page = await browser.newPage();
-        ScraperService.activePages.set(page, { startedAt: Date.now(), provider });
+    options?: { signal?: AbortSignal; accept?: string },
+  ): Promise<Uint8Array> {
+    const image = await this.fetchImageStream(url, provider, referer, options);
+    return new Uint8Array(await new Response(image.stream).arrayBuffer());
+  }
 
-        const configuredTimeout = scraper.config.timeout ?? DEFAULT_PAGE_HARD_TIMEOUT_MS;
-        const hardTimeoutMs = Math.min(
-          Math.max(20000, configuredTimeout + 5000),
-          DEFAULT_PAGE_HARD_TIMEOUT_MS,
-        );
-        const effectiveTimeoutMs = Math.max(
-          5000,
-          Math.min(configuredTimeout, hardTimeoutMs - 1000),
-        );
-        const hardTimeoutId = setTimeout(() => {
-          if (!ScraperService.activePages.has(page)) return;
-          ScraperService.activePages.delete(page);
-          void ScraperService.safeClosePage(page);
-        }, hardTimeoutMs);
-        const abortHandler = () => {
-          if (!ScraperService.activePages.has(page)) return;
-          ScraperService.activePages.delete(page);
-          void ScraperService.safeClosePage(page);
-        };
+  private async fetchImageWithSolver(
+    url: string,
+    provider: ProviderType,
+    pageUrl: string,
+    signal?: AbortSignal,
+  ): Promise<ImageStreamResult> {
+    const image = await ScraperService.pageSolver!.fetchResource(provider, { url, pageUrl, signal });
+    if (!isAllowedImageUrl(image.url)) {
+      throw new ScraperError('INVALID_URL', 'Image redirected to a host that is not allowed', {
+        provider,
+        url: image.url,
+      });
+    }
+    if (image.status < 200 || image.status >= 300) {
+      throw statusError(provider, image.status, url);
+    }
+    const contentType = normalizeContentType(image.contentType);
+    if (!ALLOWED_RASTER_IMAGE_TYPES.has(contentType)) {
+      throw new ScraperError(
+        'UPSTREAM_ERROR',
+        `Rejected non-raster image Content-Type: ${contentType || 'missing'}`,
+        { provider, url, status: 502 },
+      );
+    }
+    return {
+      stream: new Blob([image.body]).stream(),
+      contentType,
+      contentLength: String(image.body.byteLength),
+    };
+  }
 
-        try {
-          if (options?.signal) {
-            if (options.signal.aborted) {
-              throw new Error('Request aborted');
-            }
-            options.signal.addEventListener('abort', abortHandler, { once: true });
-          }
-          await page.setViewport(DEFAULT_VIEWPORT);
-          await page.setCacheEnabled(true);
-          await page.evaluateOnNewDocument(() => {
-            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-            Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
-            Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
-            Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
-            const chrome = (window as typeof window & { chrome?: Record<string, unknown> }).chrome;
-            if (!chrome) {
-              (window as typeof window & { chrome: Record<string, unknown> }).chrome = { runtime: {} };
-            }
+  /**
+   * Streams images directly over HTTP using the provider's cookie jar and default Referer.
+   * NEVER launches a Puppeteer tab per image.
+   */
+  async fetchImageStream(
+    url: string,
+    provider: ProviderType,
+    referer?: string,
+    options?: { signal?: AbortSignal; accept?: string },
+  ): Promise<ImageStreamResult> {
+    if (!isAllowedImageUrl(url)) {
+      throw new ScraperError('INVALID_URL', 'Image host is not allowed', { provider, url });
+    }
+
+    const meta = ProviderMetadata[provider];
+    const appliedReferer = referer && isAllowedProviderUrl(referer) ? referer : meta.referer;
+    const httpClient = ScraperService.getHttpClient(provider);
+
+    const doFetch = () =>
+      httpClient.fetchResponse(url, {
+        referer: appliedReferer,
+        signal: options?.signal,
+        timeoutMs: 15_000,
+        headers: {
+          Accept: options?.accept || 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8',
+        },
+        allowedHostCheck: (hopUrl) => isAllowedImageUrl(hopUrl),
+      });
+
+    const upstreamError = (status: number) =>
+      status >= 500
+        ? statusError(provider, status, url)
+        : new ScraperError('UPSTREAM_ERROR', `Image upstream returned HTTP ${status}`, {
+            provider,
+            url,
+            status,
           });
-          page.setDefaultNavigationTimeout(effectiveTimeoutMs);
-          page.setDefaultTimeout(effectiveTimeoutMs);
-          if (scraper.config.headers?.userAgent) {
-            await page.setUserAgent(scraper.config.headers.userAgent);
-          }
-          const extraHeaders: Record<string, string> = {
-            'Accept-Language': 'en-US,en;q=0.9',
-          };
-          const appliedReferer =
-            referer ||
-            scraper.config.headers?.referer ||
-            scraper.config.baseUrl;
-          if (appliedReferer) {
-            extraHeaders.Referer = appliedReferer;
-          }
-          await page.setExtraHTTPHeaders(extraHeaders);
 
-          if (appliedReferer && appliedReferer !== url) {
+    const release = await ScraperService.imageLimiter.acquire(provider, options?.signal);
+    try {
+      let response = await doFetch();
+
+      // Retry once after single-flight Cloudflare clearance if upstream challenges the image CDN.
+      if (response.status === 403 || response.status === 503) {
+        const snippet = await response.text().catch(() => '');
+        if (isCloudflareChallenge(response.status, response.headers, snippet.slice(0, 4096))) {
+          // Challenge cookies do not work from Node, so a solver returns the image itself.
+          if (ScraperService.pageSolver) {
             try {
-              await page.goto(appliedReferer, {
-                waitUntil: 'domcontentloaded',
-                timeout: Math.min(15000, scraper.config.timeout ?? 15000),
-              });
-            } catch {
-              // Ignore referer warmup failures.
+              return await this.fetchImageWithSolver(url, provider, appliedReferer, options?.signal);
+            } catch (solverErr) {
+              if (!isSolverConnectionError(solverErr)) {
+                throw solverErr;
+              }
+              await ScraperService.browserPool.harvestClearance(
+                provider,
+                appliedReferer,
+                httpClient,
+                options?.signal,
+              );
+              response = await doFetch();
             }
+          } else {
+            await ScraperService.browserPool.harvestClearance(
+              provider,
+              appliedReferer,
+              httpClient,
+              options?.signal,
+            );
+            response = await doFetch();
           }
-
-          const response = await page.goto(url, {
-            waitUntil: 'networkidle2',
-            timeout: effectiveTimeoutMs,
-          });
-
-          if (!response) {
-            throw new Error('Image response missing');
-          }
-
-          const buffer = await response.buffer();
-          const contentType = response.headers()['content-type'] ?? null;
-          return { buffer: buffer ?? new Uint8Array(), contentType };
-        } finally {
-          if (options?.signal) {
-            options.signal.removeEventListener('abort', abortHandler);
-          }
-          clearTimeout(hardTimeoutId);
-          ScraperService.activePages.delete(page);
-          await ScraperService.safeClosePage(page);
+        } else {
+          throw upstreamError(response.status);
         }
-      },
-      options?.signal,
-    );
+      }
+
+      if (!response.ok || !response.body) {
+        throw upstreamError(response.status);
+      }
+
+      const contentType = normalizeContentType(response.headers.get('content-type'));
+      if (!ALLOWED_RASTER_IMAGE_TYPES.has(contentType)) {
+        await response.body.cancel().catch(() => {});
+        throw new ScraperError(
+          'UPSTREAM_ERROR',
+          `Rejected non-raster image Content-Type: ${contentType || 'missing'}`,
+          { provider, url, status: 502 },
+        );
+      }
+
+      return {
+        stream: response.body,
+        contentType,
+        contentLength: response.headers.get('content-length'),
+      };
+    } finally {
+      release();
+    }
   }
 
   async close(): Promise<void> {
@@ -679,37 +613,7 @@ export class ScraperService {
   }
 
   static async shutdown(): Promise<void> {
-    if (ScraperService.browserInit) {
-      try {
-        await ScraperService.browserInit;
-      } catch {
-        // Ignore launch failures.
-      }
-    }
-    if (!ScraperService.browser) return;
-    const browser = ScraperService.browser;
-    const pages = Array.from(ScraperService.activePages.keys());
-    ScraperService.activePages.clear();
-    await Promise.all(pages.map((page) => ScraperService.safeClosePage(page)));
-    try {
-      await Promise.race([
-        browser.close(),
-        new Promise<void>((resolve) => {
-          setTimeout(resolve, DEFAULT_PAGE_CLOSE_TIMEOUT_MS);
-        }),
-      ]);
-    } catch {
-      // Ignore close errors and try to kill the process.
-    } finally {
-      ScraperService.browser = null;
-      ScraperService.browserInit = null;
-      try {
-        if (browser.isConnected()) {
-          browser.process()?.kill('SIGKILL');
-        }
-      } catch {
-        // Ignore kill failures.
-      }
-    }
+    await ScraperService.browserPool.shutdown();
+    await ScraperService.pageSolver?.close();
   }
 }

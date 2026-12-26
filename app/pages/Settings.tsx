@@ -1,5 +1,5 @@
+import Picker from '../components/Picker';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronLeft } from '../components/Icons';
 import {
   desktopApi,
   type DesktopSettings,
@@ -9,9 +9,10 @@ import {
   type DesktopLogStatus,
   type DesktopCrashStatus,
 } from '../lib/desktop';
-import { apiRequest, getApiUrl } from '../lib/api-client';
+import { apiRequest, getApiUrl, getCustomApiUrl, setCustomApiUrl } from '../lib/api-client';
 import { api } from '../lib/api';
-import { buildRedirectUri } from '../lib/anilist-redirect';
+import { anilistApi } from '../lib/anilist';
+import { buildRedirectUri, confirmRedirectUri } from '../lib/anilist-redirect';
 import { useTheme, themes, type Theme, type ThemeOverrides, type CustomTheme } from '../lib/theme';
 import type {
   ScraperLogHealth,
@@ -76,7 +77,33 @@ const Settings: React.FC<SettingsProps> = ({
   const [lanHealth, setLanHealth] = useState<LanHealth | null>(null);
   const [lanBusy, setLanBusy] = useState(false);
   const [lanError, setLanError] = useState<string | null>(null);
+  const [customServerUrlInput, setCustomServerUrlInput] = useState(() => getCustomApiUrl() ?? '');
+  const [customServerUrlMessage, setCustomServerUrlMessage] = useState<string | null>(null);
+  const [customServerUrlError, setCustomServerUrlError] = useState<string | null>(null);
+  const [pairData, setPairData] = useState<{
+    code: string;
+    shortCode: string;
+    expiresAt: number;
+  } | null>(null);
+  const [pairSecondsLeft, setPairSecondsLeft] = useState(0);
+  const [pairBusy, setPairBusy] = useState(false);
+  const [pairError, setPairError] = useState<string | null>(null);
   const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pairData) {
+      setPairSecondsLeft(0);
+      return;
+    }
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((pairData.expiresAt - Date.now()) / 1000));
+      setPairSecondsLeft(remaining);
+      if (remaining === 0) setPairData(null);
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [pairData]);
   const [customThemeName, setCustomThemeName] = useState('');
   const [editingThemeId, setEditingThemeId] = useState<string | null>(null);
   const [draftOverrides, setDraftOverrides] = useState<ThemeOverrides>(themeOverrides);
@@ -112,6 +139,16 @@ const Settings: React.FC<SettingsProps> = ({
   const [supportBundleBusy, setSupportBundleBusy] = useState(false);
   const [supportBundleMessage, setSupportBundleMessage] = useState<string | null>(null);
   const [supportBundleError, setSupportBundleError] = useState<string | null>(null);
+  const [downloadsPath, setDownloadsPath] = useState<string | null>(null);
+  const [downloadsBusy, setDownloadsBusy] = useState(false);
+  const [downloadsError, setDownloadsError] = useState<string | null>(null);
+
+  type DesktopDownloadsBridge = typeof desktopApi & {
+    getDownloadsPath?: () => Promise<string | null>;
+    openDownloadsFolder?: () => Promise<void>;
+    pickDownloadsFolder?: () => Promise<string | null>;
+  };
+  const desktopDownloads = desktopApi as DesktopDownloadsBridge;
 
   useEffect(() => {
     if (!desktopApi.isAvailable) return;
@@ -125,6 +162,14 @@ const Settings: React.FC<SettingsProps> = ({
           clientSecret: settings.anilistClientSecret || '',
           redirectUri: settings.anilistRedirectUri || '',
         });
+        if (typeof desktopDownloads.getDownloadsPath === 'function') {
+          try {
+            const path = await desktopDownloads.getDownloadsPath();
+            setDownloadsPath(path);
+          } catch {
+            // ignore
+          }
+        }
         try {
           const info = await desktopApi.getLanInfo();
           setLanInfo(info);
@@ -591,6 +636,7 @@ const Settings: React.FC<SettingsProps> = ({
     void loadDesktopLogging();
     loadRendererLogging();
     const interval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void loadScraperHealth();
       void loadDesktopLogging();
       loadRendererLogging();
@@ -716,15 +762,13 @@ const Settings: React.FC<SettingsProps> = ({
     setSaveState('saving');
     try {
       if (desktopApi.isAvailable) {
-        let next = await desktopApi.updateSetting('anilistClientId', credentials.clientId.trim());
-        next = await desktopApi.updateSetting(
-          'anilistClientSecret',
-          credentials.clientSecret.trim(),
-        );
-        next = await desktopApi.updateSetting(
-          'anilistRedirectUri',
-          credentials.redirectUri.trim() || defaultRedirectUri,
-        );
+        const redirectToSave = credentials.redirectUri.trim() || defaultRedirectUri;
+        const next = await desktopApi.updateSettings({
+          anilistClientId: credentials.clientId.trim(),
+          anilistClientSecret: credentials.clientSecret.trim(),
+          anilistRedirectUri: redirectToSave,
+        });
+        confirmRedirectUri(redirectToSave);
         setDesktopSettings(next);
       } else {
         await apiRequest('/api/auth/anilist/credentials', {
@@ -787,16 +831,22 @@ const Settings: React.FC<SettingsProps> = ({
     setLanError(null);
     try {
       const nextEnabled = !lanEnabled;
+      const trimmed = lanHostInput.trim();
+      const isLoopback =
+        trimmed === '127.0.0.1' || trimmed === 'localhost' || trimmed === '::1';
       const payload: { enabled: boolean; host?: string | null } = { enabled: nextEnabled };
       if (nextEnabled) {
-        payload.host = lanHostInput.trim();
+        // Empty or loopback lets the desktop app auto-pick a phone-reachable LAN IPv4 address.
+        payload.host = trimmed && !isLoopback ? trimmed : null;
+      } else {
+        payload.host = trimmed || null;
       }
       const info = await desktopApi.setLanAccess(payload);
       setLanInfo(info);
-      setLanHostInput(info.host || lanHostInput);
+      setLanHostInput(info.host || '');
       onLanChange?.(info);
-    } catch {
-      setLanError('Failed to update LAN access.');
+    } catch (err) {
+      setLanError(err instanceof Error ? err.message : 'Failed to update LAN access.');
     } finally {
       setLanBusy(false);
     }
@@ -807,17 +857,87 @@ const Settings: React.FC<SettingsProps> = ({
     setLanBusy(true);
     setLanError(null);
     try {
+      const trimmed = lanHostInput.trim();
       const info = await desktopApi.setLanAccess({
         enabled: lanEnabled,
-        host: lanHostInput.trim(),
+        host: trimmed || null,
       });
       setLanInfo(info);
-      setLanHostInput(info.host || lanHostInput);
+      setLanHostInput(info.host ?? trimmed);
       onLanChange?.(info);
-    } catch {
-      setLanError('Failed to update the LAN host.');
+    } catch (err) {
+      setLanError(err instanceof Error ? err.message : 'Failed to update the LAN host.');
     } finally {
       setLanBusy(false);
+    }
+  };
+
+  const handleSaveCustomServerUrl = () => {
+    setCustomServerUrlError(null);
+    setCustomServerUrlMessage(null);
+    try {
+      const saved = setCustomApiUrl(customServerUrlInput);
+      setCustomServerUrlInput(saved ?? '');
+      setCustomServerUrlMessage(
+        saved ? `Using custom server URL: ${saved}` : 'Reset to same origin.',
+      );
+    } catch (err) {
+      setCustomServerUrlError(err instanceof Error ? err.message : 'Enter a valid http:// or https:// URL.');
+    }
+  };
+
+  const handleStartPairing = async () => {
+    setPairBusy(true);
+    setPairError(null);
+    try {
+      const res = await anilistApi.startDevicePairing();
+      setPairData({ code: res.code, shortCode: res.shortCode, expiresAt: res.expiresAt });
+    } catch (err) {
+      setPairError(
+        err instanceof Error
+          ? err.message
+          : 'Sign in to AniList on this PC first to generate a phone pairing code.',
+      );
+    } finally {
+      setPairBusy(false);
+    }
+  };
+
+  const handleCancelPairing = async () => {
+    setPairData(null);
+    await anilistApi.cancelDevicePairing();
+  };
+
+  const handleOpenDownloadsFolder = async () => {
+    if (!desktopApi.isAvailable || typeof desktopDownloads.openDownloadsFolder !== 'function') return;
+    setDownloadsBusy(true);
+    setDownloadsError(null);
+    try {
+      await desktopDownloads.openDownloadsFolder();
+    } catch (error) {
+      setDownloadsError(
+        error instanceof Error ? error.message : 'Unable to open downloads folder.',
+      );
+    } finally {
+      setDownloadsBusy(false);
+    }
+  };
+
+  const handlePickDownloadsFolder = async () => {
+    if (!desktopApi.isAvailable || typeof desktopDownloads.pickDownloadsFolder !== 'function') return;
+    setDownloadsBusy(true);
+    setDownloadsError(null);
+    try {
+      const nextPath = await desktopDownloads.pickDownloadsFolder();
+      if (nextPath) {
+        setDownloadsPath(nextPath);
+      }
+    } catch (error) {
+      setDownloadsError(
+        error instanceof Error ? error.message : 'Unable to choose downloads folder.',
+      );
+    } finally {
+      setDownloadsBusy(false);
     }
   };
 
@@ -865,24 +985,24 @@ const Settings: React.FC<SettingsProps> = ({
 
   const renderAccountSection = () => (
     <div className="space-y-6">
-      <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+      <div className="card p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-xl font-bold text-white">AniList setup</h2>
+            <h2 className="title text-2xl">AniList setup</h2>
             <p className="text-base text-gray-300 mt-1">
               One-time setup to connect your AniList account and sync progress.
             </p>
           </div>
           <button
             onClick={() => onOpenSetup?.()}
-            className="px-4 py-2 rounded-lg text-sm font-bold bg-primary text-black shadow-lg shadow-primary/30 transition hover:brightness-110"
+            className="btn btn-primary"
           >
             Open setup guide
           </button>
         </div>
 
         {!desktopApi.isAvailable && (
-          <div className="mt-4 rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-300">
+          <div className="card !rounded-2xl px-4 py-3 text-sm text-gray-300 mt-4">
             You are editing the server credentials from this browser. The values are saved on the
             host machine running the API.
           </div>
@@ -910,7 +1030,7 @@ const Settings: React.FC<SettingsProps> = ({
                 setCredentials((prev) => ({ ...prev, clientId: e.target.value }))
               }
               placeholder="e.g. 12345"
-              className="mt-2 w-full rounded-lg border border-white/10 bg-surfaceHighlight px-3 py-2.5 text-base text-white focus:outline-none focus:border-primary"
+              className="field mt-2 w-full"
             />
           </div>
           <div>
@@ -922,17 +1042,18 @@ const Settings: React.FC<SettingsProps> = ({
                 setCredentials((prev) => ({ ...prev, clientSecret: e.target.value }))
               }
               placeholder="Paste your secret"
-              className="mt-2 w-full rounded-lg border border-white/10 bg-surfaceHighlight px-3 py-2.5 text-base text-white focus:outline-none focus:border-primary"
+              className="field mt-2 w-full"
             />
           </div>
           <div className="md:col-span-2">
             <label className="text-sm font-semibold text-gray-300">Redirect URL</label>
             <input
-              value={credentials.redirectUri || defaultRedirectUri}
+              value={credentials.redirectUri}
               onChange={(e) =>
                 setCredentials((prev) => ({ ...prev, redirectUri: e.target.value }))
               }
-              className="mt-2 w-full rounded-lg border border-white/10 bg-surfaceHighlight px-3 py-2.5 text-sm text-gray-200 focus:outline-none focus:border-primary"
+              placeholder={defaultRedirectUri}
+              className="field mt-2 w-full"
             />
             <p className="text-xs text-gray-500 mt-2">
               {desktopApi.isAvailable
@@ -953,7 +1074,7 @@ const Settings: React.FC<SettingsProps> = ({
           </div>
           <button
             onClick={handleSaveCredentials}
-            className="px-4 py-2 rounded-lg text-sm font-bold bg-white/10 text-white border border-white/10 hover:bg-white/20 transition"
+            className="btn btn-quiet"
           >
             Save credentials
           </button>
@@ -965,14 +1086,16 @@ const Settings: React.FC<SettingsProps> = ({
   const renderAppSection = () => (
     <div className="space-y-6">
       {desktopApi.isAvailable && (
-        <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+        <div className="card p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-xl font-bold text-white">Updates</h2>
+              <h2 className="title text-2xl">Updates</h2>
               <p className="text-sm text-gray-400 mt-1">
                 {updateStatus?.state === 'checking' && 'Checking for updates...'}
                 {updateStatus?.state === 'available' && 'Update found. Downloading...'}
                 {updateStatus?.state === 'downloaded' && 'Update ready to install.'}
+                {updateStatus?.state === 'managed' &&
+                  (updateStatus.message || 'Updates are managed by your system package manager.')}
                 {updateStatus?.state === 'error' &&
                   (updateStatus.message || 'Update check failed.')}
                 {updateStatus?.state === 'idle' && lastCheckedLabel
@@ -992,8 +1115,12 @@ const Settings: React.FC<SettingsProps> = ({
                   setCheckingUpdates(false);
                 }
               }}
-              className="px-4 py-2 rounded-lg text-sm font-bold bg-white/10 text-white border border-white/10 hover:bg-white/20 transition disabled:opacity-60"
-              disabled={checkingUpdates || updateStatus?.state === 'checking'}
+              className="btn btn-quiet"
+              disabled={
+                checkingUpdates ||
+                updateStatus?.state === 'checking' ||
+                updateStatus?.state === 'managed'
+              }
             >
               {updateStatus?.state === 'checking' || checkingUpdates
                 ? 'Checking...'
@@ -1006,10 +1133,10 @@ const Settings: React.FC<SettingsProps> = ({
         </div>
       )}
       {desktopApi.isAvailable && updateReady && (
-        <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+        <div className="card p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-xl font-bold text-white">Update ready</h2>
+              <h2 className="title text-2xl">Update ready</h2>
               <p className="text-base text-gray-300 mt-1">
                 {updateStatus?.version
                   ? `Version ${updateStatus.version} is ready to install.`
@@ -1018,27 +1145,27 @@ const Settings: React.FC<SettingsProps> = ({
             </div>
             <button
               onClick={() => desktopApi.installUpdate().catch(() => {})}
-              className="px-4 py-2 rounded-lg text-sm font-bold bg-primary text-black shadow-lg shadow-primary/30 transition hover:brightness-110"
+              className="btn btn-primary"
             >
               Restart & install
             </button>
           </div>
         </div>
       )}
-      <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+      <div className="card p-6">
         <div className="flex items-center justify-between mb-6">
           <div>
-            <h2 className="text-xl font-bold text-white">Desktop</h2>
+            <h2 className="title text-2xl">Desktop</h2>
             <p className="text-base text-gray-300">Manage notifications and background tasks.</p>
           </div>
-          <div className="text-xs text-gray-500 font-semibold uppercase tracking-widest">
+          <div className="text-xs text-gray-500 font-semibold ">
             Preferences
           </div>
         </div>
 
         {!desktopApi.isAvailable ? (
           <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 p-4 text-sm text-gray-400">
-            Desktop settings are available in the Electron app only.
+            Desktop settings are available in the desktop app only.
           </div>
         ) : loading ? (
           <div className="text-sm text-gray-500">Loading desktop settings…</div>
@@ -1087,10 +1214,62 @@ const Settings: React.FC<SettingsProps> = ({
         )}
       </div>
 
-      <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+      <div className="card p-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="title text-2xl">Downloads &amp; Storage</h2>
+            <p className="text-base text-gray-300 mt-2">
+              Manage where downloaded chapters and offline pages are stored.
+            </p>
+          </div>
+          {desktopApi.isAvailable && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={downloadsBusy || typeof desktopDownloads.openDownloadsFolder !== 'function'}
+                onClick={() => void handleOpenDownloadsFolder()}
+                className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs disabled:opacity-50"
+              >
+                Open folder
+              </button>
+              <button
+                type="button"
+                disabled={downloadsBusy || typeof desktopDownloads.pickDownloadsFolder !== 'function'}
+                onClick={() => void handlePickDownloadsFolder()}
+                className="btn btn-primary min-h-0 h-9 px-3.5 text-xs disabled:opacity-50"
+              >
+                Choose folder
+              </button>
+            </div>
+          )}
+        </div>
+
+        {desktopApi.isAvailable ? (
+          <div className="mt-4 rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm">
+            <div className="text-xs font-semibold uppercase tracking-wide text-gray-400">
+              Desktop downloads folder
+            </div>
+            <div className="mt-1 font-mono text-xs text-white break-all">
+              {downloadsPath || 'Default ManVerse downloads directory'}
+            </div>
+          </div>
+        ) : (
+          <div className="mt-4 rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-300">
+            Saved on the host machine; tap Save PDF in Library → Downloads to copy onto this device.
+          </div>
+        )}
+
+        {downloadsError && (
+          <div className="mt-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-200">
+            {downloadsError}
+          </div>
+        )}
+      </div>
+
+      <div className="card p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-xl font-bold text-white">Scraper capacity</h2>
+              <h2 className="title text-2xl">Scraper capacity</h2>
               <p className="text-base text-gray-300 mt-2">
                 Control how many provider requests run in parallel.
               </p>
@@ -1110,14 +1289,14 @@ const Settings: React.FC<SettingsProps> = ({
               <button
                 onClick={handleApplyQueueLimits}
                 disabled={!scraperQueueDirty || scraperQueueBusy || !scraperQueueDraft}
-                className="px-4 py-2 rounded-lg text-xs font-bold border border-primary bg-primary text-black disabled:opacity-60"
+                className="btn btn-primary min-h-0 h-9 px-3.5 text-xs"
               >
               Apply
             </button>
             <button
               onClick={handleResetQueueLimits}
               disabled={scraperQueueBusy || !scraperQueueSnapshot}
-              className="px-4 py-2 rounded-lg text-xs font-bold border border-white/10 text-gray-200 hover:text-white disabled:opacity-60"
+              className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
             >
               Reset defaults
             </button>
@@ -1142,7 +1321,7 @@ const Settings: React.FC<SettingsProps> = ({
         ) : (
           <>
             <div className="mt-6 grid gap-3 sm:grid-cols-2">
-              <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+              <div className="card !rounded-2xl px-4 py-3">
                 <div className="text-xs text-gray-500 uppercase tracking-wide">Global limit</div>
                 <div className="mt-2 flex flex-wrap items-center gap-3">
                   {renderLimitStepper(
@@ -1155,7 +1334,7 @@ const Settings: React.FC<SettingsProps> = ({
                   </div>
                 </div>
               </div>
-              <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+              <div className="card !rounded-2xl px-4 py-3">
                 <div className="text-xs text-gray-500 uppercase tracking-wide">Queue status</div>
                 <div className="mt-2 text-sm text-gray-200">
                   {scraperQueueSnapshot.status.global.queued} waiting ·{' '}
@@ -1176,7 +1355,7 @@ const Settings: React.FC<SettingsProps> = ({
                 return (
                   <div
                     key={provider.id}
-                    className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3"
+                    className="card !rounded-2xl px-4 py-3"
                   >
                     <div className="flex items-center justify-between">
                       <div className="text-sm font-semibold text-white">
@@ -1211,8 +1390,86 @@ const Settings: React.FC<SettingsProps> = ({
     </div>
   );
 
+  const renderPairPhoneCard = (pairBaseUrl: string) => {
+    const cleanBase = pairBaseUrl.replace(/\/$/, '');
+    const pairLink = pairData && cleanBase ? `${cleanBase}/#pair=${pairData.code}` : '';
+    return (
+      <div className="card !rounded-2xl px-4 py-4 text-sm text-gray-300 mt-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wide text-gray-400">
+              Pair a phone to your AniList account
+            </div>
+            <p className="text-xs text-gray-400 mt-1">
+              Already signed in on this PC? Generate a 2-minute one-time code to sign your
+              phone into AniList without changing any redirect URL.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={pairBusy}
+              onClick={() => void handleStartPairing()}
+              className="btn btn-primary min-h-0 h-9 px-3.5 text-xs disabled:opacity-60"
+            >
+              {pairBusy ? 'Generating...' : pairData ? 'New code' : 'Generate pairing code'}
+            </button>
+            {pairData && (
+              <button
+                type="button"
+                onClick={() => void handleCancelPairing()}
+                className="btn btn-quiet min-h-0 h-9 px-3 text-xs"
+              >
+                Cancel
+              </button>
+            )}
+          </div>
+        </div>
+
+        {pairError && (
+          <div className="mt-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+            {pairError}
+          </div>
+        )}
+
+        {pairData && (
+          <div className="mt-4 space-y-3 rounded-xl border border-white/10 bg-black/25 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs text-gray-400">Enter this code on your phone (Login → Pair device)</div>
+                <div className="mt-1 font-mono text-2xl font-bold tracking-widest text-primary">
+                  {pairData.shortCode}
+                </div>
+              </div>
+              <span className="figure text-xs text-gray-400">
+                Expires in {pairSecondsLeft}s
+              </span>
+            </div>
+            {pairLink && (
+              <div>
+                <div className="text-xs text-gray-400">Or open this one-tap link on your phone:</div>
+                <div className="mt-1 flex items-center gap-2">
+                  <code className="flex-1 min-w-0 truncate text-xs text-white">
+                    {pairLink}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(pairLink, 'pair-link')}
+                    className="btn btn-quiet min-h-0 h-8 px-3 text-xs shrink-0"
+                  >
+                    {copiedLabel === 'pair-link' ? 'Copied' : 'Copy link'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderHostingSection = () => {
-    const docsBase = 'https://github.com/ahm4dd/ManVerse/blob/main';
+    const docsBase = 'https://github.com/ahm4dd/ManVerse-v1b3/blob/main';
     const guideUrl = `${docsBase}/Self-hosting-guide.md`;
     const quickStartUrl = `${docsBase}/docs/self-hosting-quick-start.md`;
     const productionUrl = `${docsBase}/docs/self-hosting-production.md`;
@@ -1220,17 +1477,17 @@ const Settings: React.FC<SettingsProps> = ({
 
     return (
       <div className="space-y-6">
-        <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+        <div className="card p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-xl font-bold text-white">Self-hosting guide</h2>
+              <h2 className="title text-2xl">Self-hosting guide</h2>
               <p className="text-base text-gray-300 mt-2">
                 Use this when you want to open ManVerse on your phone or tablet while the API runs
                 on your main machine.
               </p>
             </div>
             <a
-              className="inline-flex items-center justify-center rounded-xl bg-primary px-5 py-3 text-sm font-bold text-black shadow-lg shadow-primary/30 transition hover:brightness-110"
+              className="btn btn-primary items-center justify-center"
               href={guideUrl}
               target="_blank"
               rel="noreferrer"
@@ -1250,22 +1507,22 @@ const Settings: React.FC<SettingsProps> = ({
           </div>
 
           {desktopApi.isAvailable && (
-            <div className="mt-4 rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-300">
+            <div className="card !rounded-2xl px-4 py-3 text-sm text-gray-300 mt-4">
               Use the LAN Access section below to share the desktop app with devices on your Wi-Fi.
             </div>
           )}
 
           <div className="mt-6 grid gap-3 text-sm text-gray-300 sm:grid-cols-2">
-            <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+            <div className="card !rounded-2xl px-4 py-3">
               Host machine stays on and connected to the same Wi-Fi as your phone.
             </div>
-            <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+            <div className="card !rounded-2xl px-4 py-3">
               The UI points to the API URL and AniList redirect matches the host.
             </div>
-            <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+            <div className="card !rounded-2xl px-4 py-3">
               Firewall allows ports for UI and API (LAN only).
             </div>
-            <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+            <div className="card !rounded-2xl px-4 py-3">
               Avoid public exposure unless you add HTTPS and auth.
             </div>
           </div>
@@ -1280,7 +1537,7 @@ const Settings: React.FC<SettingsProps> = ({
               Quick start (LAN)
             </a>
             <a
-              className="rounded-lg border border-white/15 bg-surface px-3 py-2 font-semibold text-gray-200 shadow-sm hover:bg-surfaceHighlight/60 hover:text-white"
+              className="btn btn-quiet"
               href={productionUrl}
               target="_blank"
               rel="noreferrer"
@@ -1288,7 +1545,7 @@ const Settings: React.FC<SettingsProps> = ({
               Production setup
             </a>
             <a
-              className="rounded-lg border border-white/15 bg-surface px-3 py-2 font-semibold text-gray-200 shadow-sm hover:bg-surfaceHighlight/60 hover:text-white"
+              className="btn btn-quiet"
               href={troubleshootingUrl}
               target="_blank"
               rel="noreferrer"
@@ -1298,12 +1555,57 @@ const Settings: React.FC<SettingsProps> = ({
           </div>
         </div>
 
+        {!desktopApi.isAvailable && (
+          <div className="card p-6">
+            <h2 className="title text-2xl">Server URL</h2>
+            <p className="text-sm text-gray-300 mt-2">
+              By default this browser talks to the same address that served the page ({getApiUrl()}).
+              Set a custom API URL only if you host the UI and API separately.
+            </p>
+            <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+              <input
+                value={customServerUrlInput}
+                onChange={(e) => setCustomServerUrlInput(e.target.value)}
+                placeholder="e.g. https://manverse.example.com or http://192.168.1.25:3001"
+                className="field flex-1"
+              />
+              <button
+                type="button"
+                onClick={handleSaveCustomServerUrl}
+                className="btn btn-primary"
+              >
+                Save URL
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomServerUrlInput('');
+                  setCustomApiUrl(null);
+                  setCustomServerUrlError(null);
+                  setCustomServerUrlMessage('Reset to same origin.');
+                }}
+                className="btn btn-quiet"
+              >
+                Use same origin
+              </button>
+            </div>
+            {customServerUrlError && (
+              <div className="mt-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-200">
+                {customServerUrlError}
+              </div>
+            )}
+            {customServerUrlMessage && (
+              <div className="mt-3 text-xs text-emerald-200">{customServerUrlMessage}</div>
+            )}
+          </div>
+        )}
+
         {desktopApi.isAvailable && (
-          <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+          <div className="card p-6">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <div className="flex items-center gap-3">
-                  <h2 className="text-xl font-bold text-white">LAN Access</h2>
+                  <h2 className="title text-2xl">LAN Access</h2>
                   <span
                     className={`text-xs font-semibold px-2 py-1 rounded-full ${
                       lanEnabled ? 'bg-emerald-500/20 text-emerald-200' : 'bg-white/10 text-gray-300'
@@ -1337,13 +1639,15 @@ const Settings: React.FC<SettingsProps> = ({
 
             <div className="mt-5 grid gap-4 lg:grid-cols-2">
               <div>
-                <label className="text-sm font-semibold text-gray-300">Advertised host</label>
+                <label className="text-sm font-semibold text-gray-300">
+                  Advertised host or custom URL
+                </label>
                 <input
                   list="lan-hosts"
                   value={lanHostInput}
                   onChange={(e) => setLanHostInput(e.target.value)}
-                  placeholder="e.g. 192.168.1.25 or my-pc.local"
-                  className="mt-2 w-full rounded-lg border border-white/10 bg-surfaceHighlight px-3 py-2.5 text-base text-white focus:outline-none focus:border-primary"
+                  placeholder="192.168.1.25, my-pc.local, or https://manverse.example.com"
+                  className="field mt-2 w-full"
                 />
                 <datalist id="lan-hosts">
                   {lanAddresses.map((entry) => (
@@ -1353,17 +1657,40 @@ const Settings: React.FC<SettingsProps> = ({
                     >{`${entry.address} (${entry.name}, ${entry.family})`}</option>
                   ))}
                 </datalist>
+                {lanAddresses.filter((entry) => entry.family === 'IPv4').length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {lanAddresses
+                      .filter((entry) => entry.family === 'IPv4')
+                      .slice(0, 4)
+                      .map((entry) => (
+                        <button
+                          key={`chip-${entry.name}-${entry.address}`}
+                          type="button"
+                          onClick={() => setLanHostInput(entry.address)}
+                          className="glass-control rounded-full px-2.5 py-1 text-xs text-gray-300 hover:text-white"
+                        >
+                          {entry.address} ({entry.name})
+                        </button>
+                      ))}
+                  </div>
+                )}
                 <p className="mt-2 text-xs text-gray-500">
-                  Pick the IP address your phone can reach. Hostnames like `my-pc.local` also work
-                  if your network supports mDNS.
+                  Pick a LAN IP, a `.local` hostname, `host:port`, or a full `https://` custom URL
+                  (Tailscale / reverse proxy). Saved across restarts.
                 </p>
+                {lanEnabled && lanInfo && !lanInfo.uiRunning && (
+                  <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+                    The built web UI bundle (`app/dist`) was not found on disk, so phones opening
+                    the LAN URL will get 404 until the UI bundle is present.
+                  </div>
+                )}
                 {lanAddresses.length === 0 && (
                   <div className="mt-2 text-xs text-amber-200">
                     No LAN addresses detected yet. Connect to Wi-Fi or enter a hostname manually.
                   </div>
                 )}
               </div>
-              <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-300">
+              <div className="card !rounded-2xl px-4 py-3 text-sm text-gray-300">
                 <div className="font-semibold text-white">Status</div>
                 <div className="mt-2 flex flex-col gap-1">
                   <div>
@@ -1396,21 +1723,21 @@ const Settings: React.FC<SettingsProps> = ({
               <button
                 onClick={handleLanApplyHost}
                 disabled={lanBusy || !lanInfo}
-                className="px-3 py-2 rounded-lg text-xs font-semibold border border-white/10 bg-surfaceHighlight/40 text-gray-300 hover:text-white disabled:opacity-60 disabled:cursor-not-allowed"
+                className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
               >
                 Apply host
               </button>
               <button
                 onClick={handleLanHealthCheck}
                 disabled={lanBusy || !lanInfo}
-                className="px-3 py-2 rounded-lg text-xs font-semibold border border-white/10 bg-surfaceHighlight/40 text-gray-300 hover:text-white disabled:opacity-60 disabled:cursor-not-allowed"
+                className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
               >
                 Check health
               </button>
               <button
                 onClick={refreshLanInfo}
                 disabled={lanBusy || !lanInfo}
-                className="px-3 py-2 rounded-lg text-xs font-semibold border border-white/10 bg-surfaceHighlight/40 text-gray-300 hover:text-white disabled:opacity-60 disabled:cursor-not-allowed"
+                className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
               >
                 Refresh
               </button>
@@ -1424,7 +1751,7 @@ const Settings: React.FC<SettingsProps> = ({
             )}
 
             <div className="mt-5 grid gap-3 md:grid-cols-2">
-              <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-300">
+              <div className="card !rounded-2xl px-4 py-3 text-sm text-gray-300">
                 <div className="text-xs font-semibold uppercase tracking-wide text-gray-400">
                   LAN UI URL
                 </div>
@@ -1437,7 +1764,7 @@ const Settings: React.FC<SettingsProps> = ({
                   {copiedLabel === 'ui' ? 'Copied' : 'Copy'}
                 </button>
               </div>
-              <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-300">
+              <div className="card !rounded-2xl px-4 py-3 text-sm text-gray-300">
                 <div className="text-xs font-semibold uppercase tracking-wide text-gray-400">
                   LAN API URL
                 </div>
@@ -1452,7 +1779,7 @@ const Settings: React.FC<SettingsProps> = ({
               </div>
             </div>
 
-            <div className="mt-4 rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-300">
+            <div className="card !rounded-2xl px-4 py-3 text-sm text-gray-300 mt-4">
               <div className="text-xs font-semibold uppercase tracking-wide text-gray-400">
                 AniList redirect URLs
               </div>
@@ -1502,11 +1829,23 @@ const Settings: React.FC<SettingsProps> = ({
                 for both the desktop app and other devices. When LAN is off, use the local URL.
               </div>
             </div>
+
+            {lanEnabled && renderPairPhoneCard(lanUiUrl || currentOrigin)}
           </div>
         )}
 
-        <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
-          <h2 className="text-xl font-bold text-white">Current runtime</h2>
+        {!desktopApi.isAvailable && (
+          <div className="card p-6">
+            <h2 className="title text-2xl">Pair a phone</h2>
+            <p className="text-sm text-gray-300 mt-2">
+              Share your AniList session with a phone or tablet on your network.
+            </p>
+            {renderPairPhoneCard(currentOrigin)}
+          </div>
+        )}
+
+        <div className="card p-6">
+          <h2 className="title text-2xl">Current runtime</h2>
           <p className="text-sm text-gray-400 mt-1">These are the URLs the app sees right now.</p>
           <div className="mt-4 grid gap-3 text-sm text-gray-300">
             <div>
@@ -1532,10 +1871,10 @@ const Settings: React.FC<SettingsProps> = ({
 
     return (
       <div className="space-y-6">
-        <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+        <div className="card p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-xl font-bold text-white">Scraper logging</h2>
+              <h2 className="title text-2xl">Scraper logging</h2>
               <p className="text-base text-gray-300 mt-2">
                 Track provider stability, response times, and the latest failures.
               </p>
@@ -1545,7 +1884,7 @@ const Settings: React.FC<SettingsProps> = ({
             </div>
             <button
               onClick={loadScraperHealth}
-              className="inline-flex items-center justify-center rounded-xl bg-primary px-5 py-3 text-sm font-bold text-black shadow-lg shadow-primary/30 transition hover:brightness-110"
+              className="btn btn-primary items-center justify-center"
             >
               Refresh
             </button>
@@ -1561,7 +1900,7 @@ const Settings: React.FC<SettingsProps> = ({
           )}
 
           {status && (
-            <div className="mt-6 rounded-2xl border border-white/10 bg-surfaceHighlight/40 p-4">
+            <div className="card p-4 mt-6">
               <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <div className="text-sm font-semibold text-white">File logging</div>
@@ -1590,14 +1929,14 @@ const Settings: React.FC<SettingsProps> = ({
                   <button
                     onClick={handleClearScraperBuffer}
                     disabled={scraperLoggingBusy}
-                    className="px-4 py-2 rounded-lg text-xs font-bold border border-white/10 text-gray-200 hover:text-white disabled:opacity-60"
+                    className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                   >
                     Clear buffer
                   </button>
                   <button
                     onClick={handleExportScraperLogs}
                     disabled={scraperLoggingBusy}
-                    className="px-4 py-2 rounded-lg text-xs font-bold border border-white/10 text-gray-200 hover:text-white disabled:opacity-60"
+                    className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                   >
                     Export logs
                   </button>
@@ -1611,17 +1950,17 @@ const Settings: React.FC<SettingsProps> = ({
 
           {health && (
             <div className="mt-6 grid gap-3 sm:grid-cols-3">
-              <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+              <div className="card !rounded-2xl px-4 py-3">
                 <div className="text-xs text-gray-500 uppercase tracking-wide">Total requests</div>
                 <div className="text-2xl font-bold text-white mt-1">{health.total}</div>
               </div>
-              <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+              <div className="card !rounded-2xl px-4 py-3">
                 <div className="text-xs text-gray-500 uppercase tracking-wide">Success rate</div>
                 <div className="text-2xl font-bold text-white mt-1">
                   {formatPercent(health.success, health.total)}
                 </div>
               </div>
-              <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+              <div className="card !rounded-2xl px-4 py-3">
                 <div className="text-xs text-gray-500 uppercase tracking-wide">Avg duration</div>
                 <div className="text-2xl font-bold text-white mt-1">
                   {formatDuration(health.avgDurationMs)}
@@ -1631,7 +1970,7 @@ const Settings: React.FC<SettingsProps> = ({
           )}
 
           {perfSummary && (
-            <div className="mt-6 rounded-2xl border border-white/10 bg-surfaceHighlight/40 p-4">
+            <div className="card p-4 mt-6">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold text-white">Latency observability (last 15 min)</div>
                 <div className="text-[11px] text-gray-500">{perfSummary.total} events</div>
@@ -1671,10 +2010,10 @@ const Settings: React.FC<SettingsProps> = ({
           )}
         </div>
 
-        <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+        <div className="card p-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-xl font-bold text-white">Scraper cache</h2>
+              <h2 className="title text-2xl">Scraper cache</h2>
               <p className="text-base text-gray-300 mt-2">
                 Clear cached results when a provider returns stale or broken data.
               </p>
@@ -1682,47 +2021,33 @@ const Settings: React.FC<SettingsProps> = ({
             <button
               onClick={handleClearScraperCache}
               disabled={scraperCacheBusy}
-              className="px-4 py-2 rounded-lg text-xs font-bold border border-primary bg-primary text-black disabled:opacity-60"
+              className="btn btn-primary min-h-0 h-9 px-3.5 text-xs"
             >
               {scraperCacheBusy ? 'Clearing…' : 'Clear cache'}
             </button>
           </div>
 
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <label className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-300">
+            <div className="card !rounded-2xl px-4 py-3 text-sm text-gray-300">
               <div className="text-xs text-gray-500 uppercase tracking-wide">Provider</div>
-              <select
+              <Picker
+                label="Provider"
                 value={scraperCacheProvider}
-                onChange={(event) => {
-                  const value = event.target.value as ProviderType | 'all';
-                  setScraperCacheProvider(value);
-                }}
-                className="mt-2 w-full rounded-lg border border-white/10 bg-surface px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/40"
-              >
-                {cacheProviderOptions.map((provider) => (
-                  <option key={provider.id} value={provider.id}>
-                    {provider.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-300">
+                options={cacheProviderOptions.map((provider) => ({ value: provider.id, label: provider.label }))}
+                onChange={(value) => setScraperCacheProvider(value as ProviderType | 'all')}
+                className="mt-2 w-full"
+              />
+            </div>
+            <div className="card !rounded-2xl px-4 py-3 text-sm text-gray-300">
               <div className="text-xs text-gray-500 uppercase tracking-wide">Operation</div>
-              <select
+              <Picker
+                label="Operation"
                 value={scraperCacheOperation}
-                onChange={(event) => {
-                  const value = event.target.value as 'all' | 'search' | 'details' | 'chapter';
-                  setScraperCacheOperation(value);
-                }}
-                className="mt-2 w-full rounded-lg border border-white/10 bg-surface px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/40"
-              >
-                {cacheOperationOptions.map((operation) => (
-                  <option key={operation.id} value={operation.id}>
-                    {operation.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={cacheOperationOptions.map((operation) => ({ value: operation.id, label: operation.label }))}
+                onChange={(value) => setScraperCacheOperation(value as 'all' | 'search' | 'details' | 'chapter')}
+                className="mt-2 w-full"
+              />
+            </div>
           </div>
 
           {scraperCacheMessage && (
@@ -1744,17 +2069,17 @@ const Settings: React.FC<SettingsProps> = ({
         </div>
 
         {desktopApi.isAvailable && (
-          <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+          <div className="card p-6">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <h2 className="text-xl font-bold text-white">Desktop logging</h2>
+                <h2 className="title text-2xl">Desktop logging</h2>
                 <p className="text-base text-gray-300 mt-2">
                   Capture what the desktop shell is doing and check for crash dumps.
                 </p>
               </div>
               <button
                 onClick={loadDesktopLogging}
-                className="inline-flex items-center justify-center rounded-xl bg-primary px-5 py-3 text-sm font-bold text-black shadow-lg shadow-primary/30 transition hover:brightness-110"
+                className="btn btn-primary items-center justify-center"
               >
                 Refresh
               </button>
@@ -1770,7 +2095,7 @@ const Settings: React.FC<SettingsProps> = ({
             )}
 
             {desktopLogStatus && (
-              <div className="mt-6 rounded-2xl border border-white/10 bg-surfaceHighlight/40 p-4">
+              <div className="card p-4 mt-6">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <div className="text-sm font-semibold text-white">File logging</div>
@@ -1801,14 +2126,14 @@ const Settings: React.FC<SettingsProps> = ({
                     <button
                       onClick={handleClearDesktopBuffer}
                       disabled={desktopLoggingBusy}
-                      className="px-4 py-2 rounded-lg text-xs font-bold border border-white/10 text-gray-200 hover:text-white disabled:opacity-60"
+                      className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                     >
                       Clear buffer
                     </button>
                     <button
                       onClick={handleOpenDesktopLogs}
                       disabled={desktopLoggingBusy}
-                      className="px-4 py-2 rounded-lg text-xs font-bold border border-white/10 text-gray-200 hover:text-white disabled:opacity-60"
+                      className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                     >
                       Open folder
                     </button>
@@ -1821,7 +2146,7 @@ const Settings: React.FC<SettingsProps> = ({
             )}
 
             {desktopCrashStatus && (
-              <div className="mt-4 rounded-2xl border border-white/10 bg-surfaceHighlight/40 p-4">
+              <div className="card p-4 mt-4">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <div className="text-sm font-semibold text-white">Crash dumps</div>
@@ -1838,7 +2163,7 @@ const Settings: React.FC<SettingsProps> = ({
                   <button
                     onClick={handleOpenCrashDumps}
                     disabled={desktopLoggingBusy}
-                    className="px-4 py-2 rounded-lg text-xs font-bold border border-white/10 text-gray-200 hover:text-white disabled:opacity-60"
+                    className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                   >
                     Open folder
                   </button>
@@ -1848,17 +2173,17 @@ const Settings: React.FC<SettingsProps> = ({
           </div>
         )}
 
-        <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+        <div className="card p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-xl font-bold text-white">App logging</h2>
+              <h2 className="title text-2xl">App logging</h2>
               <p className="text-base text-gray-300 mt-2">
                 Keep recent renderer errors and UI events handy while you troubleshoot.
               </p>
             </div>
             <button
               onClick={loadRendererLogging}
-              className="inline-flex items-center justify-center rounded-xl bg-primary px-5 py-3 text-sm font-bold text-black shadow-lg shadow-primary/30 transition hover:brightness-110"
+              className="btn btn-primary items-center justify-center"
             >
               Refresh
             </button>
@@ -1871,7 +2196,7 @@ const Settings: React.FC<SettingsProps> = ({
           )}
 
           {rendererLogStatus && (
-            <div className="mt-6 rounded-2xl border border-white/10 bg-surfaceHighlight/40 p-4">
+            <div className="card p-4 mt-6">
               <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <div className="text-sm font-semibold text-white">In-memory buffer</div>
@@ -1885,13 +2210,13 @@ const Settings: React.FC<SettingsProps> = ({
                 <div className="flex flex-wrap gap-2">
                   <button
                     onClick={handleClearRendererBuffer}
-                    className="px-4 py-2 rounded-lg text-xs font-bold border border-white/10 text-gray-200 hover:text-white"
+                    className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                   >
                     Clear buffer
                   </button>
                   <button
                     onClick={handleExportRendererLogs}
-                    className="px-4 py-2 rounded-lg text-xs font-bold border border-white/10 text-gray-200 hover:text-white"
+                    className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
                   >
                     Export logs
                   </button>
@@ -1904,10 +2229,10 @@ const Settings: React.FC<SettingsProps> = ({
           )}
         </div>
 
-        <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+        <div className="card p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-xl font-bold text-white">Support bundle</h2>
+              <h2 className="title text-2xl">Support bundle</h2>
               <p className="text-base text-gray-300 mt-2">
                 Export API, desktop, and app logs together for troubleshooting.
               </p>
@@ -1915,7 +2240,7 @@ const Settings: React.FC<SettingsProps> = ({
             <button
               onClick={handleExportSupportBundle}
               disabled={supportBundleBusy}
-              className="inline-flex items-center justify-center rounded-xl bg-primary px-5 py-3 text-sm font-bold text-black shadow-lg shadow-primary/30 transition hover:brightness-110 disabled:opacity-60"
+              className="btn btn-primary items-center justify-center"
             >
               {supportBundleBusy ? 'Exporting…' : 'Export bundle'}
             </button>
@@ -1937,14 +2262,14 @@ const Settings: React.FC<SettingsProps> = ({
 
         <div className="grid gap-4 lg:grid-cols-2">
           {providers.length === 0 && (
-            <div className="rounded-2xl border border-white/10 bg-surface p-6 text-sm text-gray-400">
+            <div className="card p-6">
               No scraper logs captured yet. Trigger a provider search or load a chapter.
             </div>
           )}
           {providers.map((provider) => (
             <div
               key={provider.provider}
-              className="rounded-2xl border border-white/10 bg-surface p-5 shadow-lg"
+              className="card p-5"
             >
               <div className="flex items-center justify-between">
                 <div className="text-lg font-semibold text-white">
@@ -1999,7 +2324,7 @@ const Settings: React.FC<SettingsProps> = ({
           ))}
         </div>
 
-        <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+        <div className="card p-6">
           <div className="flex items-center justify-between">
             <h3 className="text-lg font-semibold text-white">Recent failures</h3>
             <span className="text-xs text-gray-500">
@@ -2015,7 +2340,7 @@ const Settings: React.FC<SettingsProps> = ({
               {recentErrors.map((event) => (
                 <div
                   key={event.id}
-                  className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-sm text-gray-200"
+                  className="card !rounded-2xl px-4 py-3 text-sm text-gray-200"
                 >
                   <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
                     <span>{new Date(event.timestamp).toLocaleTimeString()}</span>
@@ -2131,10 +2456,10 @@ const Settings: React.FC<SettingsProps> = ({
 
   const renderThemesSection = () => (
     <div className="space-y-6">
-      <div className="bg-surface border border-white/10 rounded-2xl p-6 shadow-xl">
+      <div className="card p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-xl font-bold text-white">Themes</h2>
+            <h2 className="title text-2xl">Themes</h2>
             <p className="text-base text-gray-300 mt-2">
               Pick a base theme, then customize every color in real time.
             </p>
@@ -2187,7 +2512,7 @@ const Settings: React.FC<SettingsProps> = ({
 
         <div className="my-6 flex items-center gap-3">
           <div className="h-px flex-1 bg-white/10" />
-          <div className="text-xs font-semibold uppercase tracking-[0.2em] text-gray-500">
+          <div className="text-xs font-semibold  text-gray-500">
             Custom themes
           </div>
           <div className="h-px flex-1 bg-white/10" />
@@ -2247,7 +2572,7 @@ const Settings: React.FC<SettingsProps> = ({
           </div>
 
           {customThemes.length === 0 && (
-            <div className="rounded-2xl border border-white/10 bg-surfaceHighlight/20 px-4 py-5 text-left text-sm text-gray-400">
+            <div className="card px-4 py-5 text-left">
               No custom themes saved yet. Build one below.
             </div>
           )}
@@ -2304,7 +2629,7 @@ const Settings: React.FC<SettingsProps> = ({
           })}
         </div>
 
-        <div className="mt-8 rounded-2xl border border-white/10 bg-surfaceHighlight/30 p-6">
+        <div className="card p-6 mt-8">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h3 className="text-lg font-bold text-white">Theme builder</h3>
@@ -2316,14 +2641,14 @@ const Settings: React.FC<SettingsProps> = ({
               <button
                 onClick={handleDiscardOverrides}
                 disabled={!overridesDirty}
-                className="px-3 py-2 rounded-lg text-xs font-semibold border border-white/10 text-gray-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
+                className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
               >
                 Reset
               </button>
               <button
                 onClick={handleApplyOverrides}
                 disabled={!overridesDirty}
-                className="px-4 py-2 rounded-lg text-xs font-bold bg-primary text-black shadow-lg shadow-primary/30 transition hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="btn btn-primary min-h-0 h-9 px-3.5 text-xs"
               >
                 Apply changes
               </button>
@@ -2379,7 +2704,7 @@ const Settings: React.FC<SettingsProps> = ({
             ))}
           </div>
 
-          <div className="mt-5 rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-4">
+          <div className="card !rounded-2xl px-4 py-4 mt-5">
             <div className="text-sm font-semibold text-white">Shadow contrast</div>
             <p className="text-xs text-gray-400 mt-1">
               Adjust the dark/light shadow bias for cards and overlays.
@@ -2420,7 +2745,7 @@ const Settings: React.FC<SettingsProps> = ({
               value={customThemeName}
               onChange={(e) => setCustomThemeName(e.target.value)}
               placeholder="Theme name"
-              className="w-full sm:max-w-xs rounded-lg border border-white/10 bg-surfaceHighlight px-3 py-2.5 text-sm text-white focus:outline-none focus:border-primary"
+              className="field w-full sm:max-w-xs"
             />
             <div className="flex flex-wrap items-center gap-2">
               {editingThemeId && (
@@ -2438,7 +2763,7 @@ const Settings: React.FC<SettingsProps> = ({
               )}
               <button
                 onClick={handleSaveCustomTheme}
-                className="px-4 py-2 rounded-lg text-sm font-bold bg-primary text-black shadow-lg shadow-primary/30 transition hover:brightness-110"
+                className="btn btn-primary"
               >
                 {editingThemeId ? 'Save changes' : 'Save as new'}
               </button>
@@ -2448,8 +2773,8 @@ const Settings: React.FC<SettingsProps> = ({
       </div>
 
       {pendingDeleteTheme && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4">
-          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-surface p-6 shadow-2xl">
+        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 px-4">
+          <div className="card p-6 w-full max-w-md">
             <h3 className="text-lg font-bold text-white">Delete theme?</h3>
             <p className="text-sm text-gray-400 mt-2">
               This will remove “{pendingDeleteTheme.name}” permanently.
@@ -2457,7 +2782,7 @@ const Settings: React.FC<SettingsProps> = ({
             <div className="mt-6 flex items-center justify-end gap-3">
               <button
                 onClick={() => setPendingDeleteTheme(null)}
-                className="px-4 py-2 rounded-lg text-sm font-semibold text-gray-300 border border-white/10 hover:text-white"
+                className="btn btn-quiet"
               >
                 Cancel
               </button>
@@ -2494,29 +2819,23 @@ const Settings: React.FC<SettingsProps> = ({
   return (
     <div className="min-h-[100dvh] min-h-app bg-background pb-20">
       <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-8">
-        <button
-          onClick={onBack}
-          className="mb-6 flex items-center gap-2 text-gray-300 hover:text-white transition-colors"
-        >
-          <ChevronLeft className="w-5 h-5" />
-          Back
-        </button>
+        
 
         <div className="mb-8">
-          <h1 className="text-4xl sm:text-5xl font-extrabold text-white">Settings</h1>
+          <h1 className="title text-5xl">Settings</h1>
           <p className="text-gray-300 mt-2 text-base">
             Manage account setup, desktop preferences, self-hosting, and themes.
           </p>
         </div>
 
-        <div className="grid gap-6 lg:grid-cols-[240px,1fr]">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[240px,minmax(0,1fr)]">
           <aside className="space-y-3">
             <div className="flex gap-2 overflow-x-auto scrollbar-hide lg:flex-col lg:overflow-visible">
               {SETTINGS_SECTIONS.map((section) => (
                 <button
                   key={section.id}
                   onClick={() => setActiveSection(section.id)}
-                  className={`flex-1 rounded-xl px-4 py-3 text-left text-sm font-semibold transition-colors lg:flex-none ${
+                  className={`flex-none whitespace-nowrap rounded-xl px-4 py-3 text-left text-sm font-semibold transition-colors lg:whitespace-normal ${
                     activeSection === section.id
                       ? 'bg-primary/15 text-white'
                       : 'bg-white/5 text-gray-300 hover:bg-white/10'

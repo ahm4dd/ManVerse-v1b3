@@ -2,13 +2,13 @@ import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
 import { jsonError, jsonSuccess } from '../utils/response.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import type { HonoEnv } from '../types/api.ts';
-import { SyncService } from '../services/sync-service.ts';
-import { createHash } from 'node:crypto';
+import { syncService as service } from '../services/sync-service.ts';
 import { ApiErrorSchema, ApiSuccessUnknownSchema } from '../openapi/schemas.ts';
 import { openApiHook } from '../openapi/hook.ts';
+import { positiveIntParamSchema } from '../utils/validation.ts';
+import { resolveUserKey } from '../utils/user-key.ts';
 
 const sync = new OpenAPIHono<HonoEnv>({ defaultHook: openApiHook });
-const service = new SyncService();
 
 const errorResponse = {
   description: 'Error',
@@ -18,24 +18,6 @@ const errorResponse = {
     },
   },
 };
-
-function resolveUserKey(authHeader: string | undefined, userId: number | null | undefined): string {
-  if (userId !== null && userId !== undefined) {
-    return `anilist:${userId}`;
-  }
-
-  if (!authHeader) {
-    return 'guest:anonymous';
-  }
-
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-  if (!token) {
-    return 'guest:anonymous';
-  }
-
-  const hash = createHash('sha256').update(token).digest('hex');
-  return `guest:${hash}`;
-}
 
 const statusRoute = createRoute({
   method: 'get',
@@ -58,7 +40,7 @@ const statusRoute = createRoute({
 
 sync.openapi(statusRoute, (c) => {
   const auth = c.get('auth');
-  const userKey = resolveUserKey(c.req.header('Authorization'), auth?.id ?? null);
+  const userKey = resolveUserKey(auth);
   const data = service.getStatus(userKey);
   return jsonSuccess(c, data);
 });
@@ -71,7 +53,7 @@ const pushRoute = createRoute({
   security: [{ BearerAuth: [] }],
   request: {
     params: z.object({
-      id: z.coerce.number().int(),
+      id: positiveIntParamSchema,
     }),
   },
   responses: {
@@ -94,7 +76,7 @@ sync.openapi(pushRoute, async (c) => {
     return jsonError(c, { code: 'INVALID_ID', message: 'Media id must be a number' }, 400);
   }
 
-  const userKey = resolveUserKey(c.req.header('Authorization'), auth?.id ?? null);
+  const userKey = resolveUserKey(auth);
   const data = await service.pushOne(userKey, id, auth);
   return jsonSuccess(c, data);
 });
@@ -107,7 +89,7 @@ const pullRoute = createRoute({
   security: [{ BearerAuth: [] }],
   request: {
     params: z.object({
-      id: z.coerce.number().int(),
+      id: positiveIntParamSchema,
     }),
   },
   responses: {
@@ -130,7 +112,7 @@ sync.openapi(pullRoute, async (c) => {
     return jsonError(c, { code: 'INVALID_ID', message: 'Media id must be a number' }, 400);
   }
 
-  const userKey = resolveUserKey(c.req.header('Authorization'), auth?.id ?? null);
+  const userKey = resolveUserKey(auth);
   const data = await service.pullOne(userKey, id, auth);
   return jsonSuccess(c, data);
 });
@@ -143,7 +125,7 @@ const resolveRoute = createRoute({
   security: [{ BearerAuth: [] }],
   request: {
     params: z.object({
-      id: z.coerce.number().int(),
+      id: positiveIntParamSchema,
     }),
     body: {
       content: {
@@ -185,7 +167,7 @@ sync.openapi(resolveRoute, async (c) => {
     );
   }
 
-  const userKey = resolveUserKey(c.req.header('Authorization'), auth?.id ?? null);
+  const userKey = resolveUserKey(auth);
   const data =
     strategy === 'local'
       ? await service.pushOne(userKey, id, auth)
@@ -214,7 +196,7 @@ const syncAllRoute = createRoute({
 
 sync.openapi(syncAllRoute, async (c) => {
   const auth = c.get('auth');
-  const userKey = resolveUserKey(c.req.header('Authorization'), auth?.id ?? null);
+  const userKey = resolveUserKey(auth);
   const data = await service.syncAll(userKey, auth);
   return jsonSuccess(c, data);
 });

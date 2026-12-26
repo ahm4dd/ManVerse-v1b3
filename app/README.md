@@ -1,18 +1,24 @@
-# ManVerse Frontend
+# ManVerse Frontend (`app/`)
 
-This folder contains the React frontend. The repo is managed as a workspace, so install from the repo root.
+React 18 + Vite frontend for ManVerse. This package is part of the `pnpm` workspace and depends only on browser-safe `@manverse/core` metadata (never server-only scraper/database packages).
 
 ## Run locally
 
 From the repo root:
 
 ```bash
-bun install
-bun run dev:app
+pnpm install
+pnpm dev:app
 ```
 
-`bun install` downloads all workspace dependencies, including the frontend.
+When running the frontend separately from the API, `VITE_API_URL` defaults to `http://localhost:3001` (set in `app/.env.local` if needed). In single-port deployments (Docker or desktop LAN mode), leave `VITE_API_URL` unset.
 
-The API defaults to `http://localhost:3001`. If needed, set `VITE_API_URL` in `app/.env.local`.
+## Verify & build
 
-For full docs, see the root `README.md`.
+```bash
+pnpm --dir app typecheck
+pnpm --dir app test
+pnpm --dir app build
+```
+
+For full documentation, see the root [README.md](../README.md).

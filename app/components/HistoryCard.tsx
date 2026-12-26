@@ -1,7 +1,7 @@
 import React from 'react';
-import { motion } from 'framer-motion';
 import { ChevronRight, XIcon } from './Icons';
 import { isProviderSource, providerShortLabel, type Source } from '../lib/providers';
+import { rememberCover } from '../lib/cover-travel';
 import { useMediaQuery } from '../lib/useMediaQuery';
 
 interface HistoryItem {
@@ -15,18 +15,18 @@ interface HistoryItem {
   progressSource: 'AniList' | 'Local';
 }
 
-interface HistoryCardProps {
-  item?: HistoryItem;
-  onClick?: (item?: HistoryItem) => void;
-  onResume?: (item?: HistoryItem) => void;
-  onInfo?: (item?: HistoryItem) => void;
+interface HistoryCardProps<T extends HistoryItem = HistoryItem> {
+  item?: T;
+  onClick?: (item?: T) => void;
+  onResume?: (item?: T) => void;
+  onInfo?: (item?: T) => void;
   onRemove?: (id: string) => void;
   isViewMore?: boolean;
   viewLabel?: string;
   disableClick?: boolean;
 }
 
-const HistoryCard: React.FC<HistoryCardProps> = ({
+function HistoryCard<T extends HistoryItem = HistoryItem>({
   item,
   onClick,
   onResume,
@@ -35,149 +35,85 @@ const HistoryCard: React.FC<HistoryCardProps> = ({
   isViewMore = false,
   viewLabel,
   disableClick = false,
-}) => {
-  const isPhoneLayout = useMediaQuery('(max-width: 768px)');
+}: HistoryCardProps<T>) {
+  const isPhoneLayout = useMediaQuery('(max-width: 767px)');
 
   if (isViewMore) {
     return (
-      <div 
-        className="relative h-full w-full rounded-xl border border-primary/30 bg-gradient-to-br from-primary/10 via-surfaceHighlight/30 to-surface flex flex-col items-center justify-center cursor-pointer hover:border-primary/60 hover:bg-primary/10 transition-colors group aspect-video"
+      <button
+        type="button"
+        className="flex h-36 w-28 flex-col items-center justify-center gap-2 rounded-md text-sm font-semibold text-gray-400 hover:bg-white/10 hover:text-white"
         onClick={() => {
-          if (disableClick) return;
-          onClick && onClick(item);
+          if (!disableClick) onClick?.(item);
         }}
       >
-        <div className="w-12 h-12 rounded-full bg-primary/20 flex items-center justify-center mb-3 group-hover:scale-110 transition-transform border border-primary/30 shadow-lg shadow-primary/20">
-           <span className="text-primary group-hover:text-white transition-colors">View</span>
-        </div>
-        <span className="text-sm font-bold text-primary/80 group-hover:text-white transition-colors">
-          {viewLabel || 'View Library'}
-        </span>
-      </div>
+        <ChevronRight className="h-5 w-5" />
+        {viewLabel || 'View Library'}
+      </button>
     );
   }
 
   if (!item) return null;
 
-  const handleCardClick = () => {
+  const open = () => {
     if (disableClick) return;
     if (isPhoneLayout && onResume) {
       onResume(item);
       return;
     }
+    rememberCover(item.id, item);
     (onInfo || onClick)?.(item);
   };
 
+  const unread = Number(item.chapterNumber) === 0 && !item.chapterId;
+  const chapter = unread
+    ? 'Not started'
+    : String(item.chapterNumber).toLowerCase().includes('chapter')
+    ? String(item.chapterNumber)
+    : `Chapter ${item.chapterNumber}`;
+  const source = isProviderSource(item.source) ? providerShortLabel(item.source) : '';
+
   return (
-    <motion.div 
-      layout
-      className="relative group cursor-pointer overflow-hidden rounded-xl border border-white/5 bg-surfaceHighlight shadow-lg w-full h-full aspect-video"
-      onClick={handleCardClick}
-      whileHover={isPhoneLayout ? undefined : { scale: 1.01 }}
-      transition={{ type: 'spring', stiffness: 300, damping: 20 }}
-    >
-      {/* Background Image */}
-      <img 
-        src={item.image} 
-        alt={item.title} 
-        className="absolute inset-0 w-full h-full object-cover transition-transform duration-700 group-hover:scale-105 opacity-80"
-      />
-      
-      {/* Gradient Overlay */}
-      <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-transparent" />
-      <div className="absolute inset-0 bg-gradient-to-r from-black/60 via-transparent to-transparent" />
+    <div className="group relative flex h-36 w-[296px] gap-4">
+      <button type="button" onClick={open} aria-label={`Open ${item.title}`} className="volume-link h-full flex-none">
+        <span className="volume h-full">
+          <img src={item.image} alt="" loading="lazy" decoding="async" draggable={false} data-cover={item.id} className="book" />
+        </span>
+      </button>
 
-      {/* Close Button (Visual only unless handler provided) */}
-      {onRemove && (
-        <button 
-          className="absolute top-3 right-3 p-1.5 rounded-full bg-black/40 hover:bg-red-500/80 text-white/70 hover:text-white backdrop-blur-md transition-colors opacity-0 group-hover:opacity-100 z-10"
-          onClick={(e) => {
-            e.stopPropagation();
-            onRemove(item.id);
-          }}
-        >
-           <XIcon className="w-3.5 h-3.5" />
-        </button>
-      )}
-
-      {/* Content Overlay */}
-      <div className="absolute inset-0 p-4 sm:p-5 flex flex-col justify-end items-start z-10">
-        
-        {/* Chapter Badge */}
-        <div className="mb-2">
-           <span className="bg-primary text-black text-[10px] font-extrabold px-2.5 py-1 rounded shadow-sm uppercase tracking-wide">
-              {String(item.chapterNumber).toLowerCase().includes('chapter') ? item.chapterNumber : `EP ${item.chapterNumber}`}
-           </span>
-        </div>
-
-        {/* Title */}
-        <h3 className="font-bold text-white text-lg leading-tight line-clamp-2 drop-shadow-md mb-1.5">
-          {item.title}
-        </h3>
-        
-        {/* Source / Subtitle */}
-        <div className="text-[10px] font-bold text-gray-300 uppercase tracking-wider opacity-80 mb-3 flex gap-2">
-          <span>{isProviderSource(item.source) ? providerShortLabel(item.source) : 'AniList'}</span>
-          <span>•</span>
-          <span className={item.progressSource === 'Local' ? 'text-green-400' : 'text-gray-300'}>
-            {item.progressSource === 'Local' ? 'Synced' : 'Tracked'}
-          </span>
-        </div>
-
-        {/* Actions */}
-        {(onResume || onInfo || onClick) && (
-          <div
-            className={`mb-3 w-full ${
-              isPhoneLayout ? 'flex flex-col gap-2' : 'flex items-center gap-2 flex-wrap'
-            }`}
+      <div className="flex min-w-0 flex-1 flex-col items-start">
+        <h3 className="line-clamp-2 pr-6 text-[0.9375rem] font-semibold leading-snug text-white">{item.title}</h3>
+        <p className="mt-1 text-sm text-gray-300">{chapter}</p>
+        <p className="truncate text-[0.8125rem] text-gray-500">
+          {!isProviderSource(item.source)
+            ? item.progressSource === 'Local' ? 'In your library' : 'On AniList'
+            : item.progressSource === 'Local' ? `${source}, only here` : `${source}, tracked`}
+        </p>
+        {(onResume || onClick) && (
+          <button
+            type="button"
+            onClick={() => {
+              if (!disableClick) (onResume || onClick)?.(item);
+            }}
+            className="btn btn-quiet mt-auto h-9 min-h-0 px-4"
           >
-            {(onResume || onClick) && (
-              <button
-                onClick={(event) => {
-                  event.stopPropagation();
-                  if (disableClick) return;
-                  (onResume || onClick)?.(item);
-                }}
-                className={`rounded-full bg-primary text-black font-extrabold uppercase tracking-wide shadow-sm hover:brightness-110 ${
-                  isPhoneLayout
-                    ? 'px-4 py-2 text-xs w-full'
-                    : 'px-3 py-1.5 text-[11px] flex-1 min-w-0 truncate'
-                }`}
-              >
-                Resume {String(item.chapterNumber).toLowerCase().includes('chapter') ? item.chapterNumber : `Ch ${item.chapterNumber}`}
-              </button>
-            )}
-            <button
-              onClick={(event) => {
-                event.stopPropagation();
-                if (disableClick) return;
-                (onInfo || onClick)?.(item);
-              }}
-              className={`rounded-full bg-white/10 text-white font-bold uppercase tracking-wide border border-white/10 hover:bg-white/20 ${
-                isPhoneLayout ? 'px-4 py-2 text-xs w-full' : 'px-3 py-1.5 text-[11px] flex-shrink-0'
-              }`}
-            >
-              Info
-            </button>
-          </div>
+            {unread ? 'Open' : 'Continue'}
+          </button>
         )}
-
-        {/* Progress Bar */}
-        <div className="w-full h-1 bg-white/20 rounded-full overflow-hidden">
-            <div className="h-full bg-primary w-[90%] shadow-[0_0_10px_rgba(var(--c-primary),0.8)]" />
-        </div>
       </div>
 
-      {/* Hover Play Icon */}
-       <div
-         className={`absolute top-3 ${onRemove ? 'right-12' : 'right-3'} opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none z-0`}
-       >
-          <div className="w-12 h-12 rounded-full bg-primary/90 backdrop-blur-sm border border-white/20 flex items-center justify-center text-black shadow-xl transform scale-75 group-hover:scale-100 transition-transform">
-             <ChevronRight className="w-6 h-6 ml-0.5" />
-          </div>
-       </div>
-    </motion.div>
+      {onRemove && (
+        <button
+          type="button"
+          aria-label={`Remove ${item.title}`}
+          className="absolute right-0 top-0 rounded-md p-1.5 text-gray-500 opacity-0 hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover:opacity-100"
+          onClick={() => onRemove(item.id)}
+        >
+          <XIcon className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
   );
-};
+}
 
-export default HistoryCard;
+export default React.memo(HistoryCard) as typeof HistoryCard;

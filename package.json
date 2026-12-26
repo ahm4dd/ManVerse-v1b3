@@ -1,29 +1,39 @@
 {
   "name": "manverse",
-  "version": "2.0.3",
+  "version": "2.1.0",
   "private": true,
   "license": "Apache-2.0",
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "workspaces": [
     "app",
     "api",
-    "desktop",
     "packages/*"
   ],
   "scripts": {
-    "dev": "concurrently -n API,APP -c blue,magenta \"bun run dev:api\" \"bun run dev:app\"",
-    "dev:app": "bun run --cwd app dev",
-    "dev:api": "bun run --cwd api dev",
-    "dev:desktop": "bun run --cwd desktop dev",
-    "build:desktop": "bun run --cwd desktop build",
-    "setup": "bun ./scripts/bootstrap.ts",
-    "postinstall": "bun ./scripts/bootstrap.ts",
-    "version:sync": "bun ./scripts/version.ts",
-    "bump:packaging": "bun ./scripts/bump-packaging.ts",
+    "dev": "concurrently -n API,APP -c blue,magenta \"pnpm --filter @manverse/api dev\" \"pnpm --dir app dev\"",
+    "dev:app": "pnpm --dir app dev",
+    "dev:api": "pnpm --filter @manverse/api dev",
+    "dev:desktop": "node ./scripts/build-sidecar.ts --skip-smoke && tauri dev",
+    "build:app": "pnpm --dir app build",
+    "build:sidecar": "node ./scripts/build-sidecar.ts",
+    "build:desktop": "node ./scripts/build-sidecar.ts && tauri build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "test:providers": "node ./scripts/test-providers-live.ts",
+    "setup": "node ./scripts/bootstrap.ts",
+    "setup:desktop": "bash ./scripts/setup-desktop-deps.sh",
+    "version:sync": "node ./scripts/version.ts",
+    "bump:packaging": "node ./scripts/bump-packaging.ts",
     "release:checklist": "bash ./scripts/release-checklist.sh",
     "release:aur": "bash ./scripts/release-aur.sh",
     "release:all": "bash ./scripts/release-all.sh"
   },
   "devDependencies": {
-    "concurrently": "^9.2.0"
+    "@tauri-apps/cli": "^2.5.0",
+    "concurrently": "^9.2.0",
+    "typescript": "~5.8.2"
   }
 }

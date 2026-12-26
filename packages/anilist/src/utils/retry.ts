@@ -1,16 +1,20 @@
-import { anilistConfig } from '../config/anilist.config.js';
+import { anilistConfig } from '../config/anilist.config.ts';
+import { AniListAuthError, AniListError, AniListRateLimitError } from '../types.ts';
+
+export interface RetryOptions {
+  maxAttempts?: number;
+  initialDelay?: number;
+  maxDelay?: number;
+  backoffMultiplier?: number;
+}
 
 /**
- * Retry failed requests with exponential backoff
+ * Retry transient failures with exponential backoff.
+ * Skips auth errors and non-429 4xx client errors; honors Retry-After on 429s.
  */
 export async function retryWithBackoff<T>(
   fn: () => Promise<T>,
-  options?: {
-    maxAttempts?: number;
-    initialDelay?: number;
-    maxDelay?: number;
-    backoffMultiplier?: number;
-  },
+  options?: RetryOptions,
 ): Promise<T> {
   const config = {
     ...anilistConfig.retry,
@@ -25,26 +29,35 @@ export async function retryWithBackoff<T>(
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error));
 
-      // Don't retry on auth errors or client errors (4xx except 429)
-      if (error instanceof Error && error.name === 'AniListAuthError') {
+      if (error instanceof AniListAuthError || lastError.name === 'AniListAuthError') {
         throw error;
       }
 
-      if (attempt === config.maxAttempts) {
-        break; // Exit loop, will throw below
+      if (
+        error instanceof AniListError &&
+        typeof error.statusCode === 'number' &&
+        error.statusCode >= 400 &&
+        error.statusCode < 500 &&
+        error.statusCode !== 429
+      ) {
+        throw error;
       }
 
-      // Calculate backoff delay
-      const delay = Math.min(
+      if (attempt >= config.maxAttempts) {
+        break;
+      }
+
+      let delay = Math.min(
         config.initialDelay * Math.pow(config.backoffMultiplier, attempt - 1),
         config.maxDelay,
       );
 
-      console.warn(
-        `⚠️  Request failed (attempt ${attempt}/${config.maxAttempts}), retrying in ${delay}ms...`,
-      );
+      if (error instanceof AniListRateLimitError && error.retryAfter && error.retryAfter > 0) {
+        const ceiling = Math.max(config.maxDelay, 60_000);
+        delay = Math.min(Math.max(config.initialDelay, error.retryAfter * 1000), ceiling);
+      }
 
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
     }
   }
 

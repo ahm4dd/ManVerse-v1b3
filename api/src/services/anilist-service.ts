@@ -5,22 +5,29 @@ import {
   type AuthToken,
   type MediaListStatus,
 } from '@manverse/anilist';
-import { MemoryCache } from '../utils/cache.ts';
+import { createHash } from 'node:crypto';
+import { LruCache } from '../utils/cache.ts';
 import { getRuntimeConfigValue } from '../utils/runtime-config.ts';
 
+const MAX_USER_CLIENTS = 100;
+
 function requireEnv(name: string): string {
-  const raw = Bun.env[name] || getRuntimeConfigValue(name);
+  const raw = process.env[name] || getRuntimeConfigValue(name);
   const value = raw ? String(raw).trim().replace(/^['"]|['"]$/g, '') : '';
   if (!value) {
     throw new Error(`${name} is not configured`);
   }
-
   return value;
 }
 
+function tokenFingerprint(accessToken: string): string {
+  return createHash('sha256').update(accessToken).digest('hex').slice(0, 16);
+}
+
 export class AniListService {
+  private static instance: AniListService | null = null;
   private guestClient = AniListClient.create();
-  private cache = new MemoryCache();
+  private cache = new LruCache({ maxEntries: 500, sweepIntervalMs: 5 * 60 * 1000 });
   private userClients = new Map<string, AniListClient>();
   private userCacheTtl = {
     currentUser: 60,
@@ -30,14 +37,34 @@ export class AniListService {
     notifications: 60,
   };
 
+  static getInstance(): AniListService {
+    if (!AniListService.instance) {
+      AniListService.instance = new AniListService();
+    }
+    return AniListService.instance;
+  }
+
   private async cached<T>(key: string, ttlSeconds: number, loader: () => Promise<T>): Promise<T> {
     const ttlMs = Math.max(0, ttlSeconds) * 1000;
-    return this.cache.getOrLoad(key, ttlMs, loader);
+    return this.cache.getOrLoad(key, ttlMs, () => loader());
   }
 
   private getClientWithToken(accessToken: string): AniListClient {
-    const cached = this.userClients.get(accessToken);
-    if (cached) return cached;
+    const fp = tokenFingerprint(accessToken);
+    const cached = this.userClients.get(fp);
+    if (cached) {
+      // Refresh LRU ordering.
+      this.userClients.delete(fp);
+      this.userClients.set(fp, cached);
+      return cached;
+    }
+
+    if (this.userClients.size >= MAX_USER_CLIENTS) {
+      const oldestKey = this.userClients.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.userClients.delete(oldestKey);
+      }
+    }
 
     const client = AniListClient.create({
       token: {
@@ -47,15 +74,43 @@ export class AniListService {
         expiresAt: Date.now(),
       },
     });
-    this.userClients.set(accessToken, client);
+    this.userClients.set(fp, client);
     return client;
   }
 
+  invalidateUserCache(userId?: number, mediaId?: number): void {
+    const matchesUserMedia = (key: string): boolean => {
+      if (!key.startsWith('fp:')) return false;
+      if (mediaId !== undefined) {
+        return key.endsWith(`:media:${mediaId}`);
+      }
+      return key.includes(':media:');
+    };
+
+    if (userId !== undefined) {
+      this.cache.clearMatching(
+        (key) =>
+          key.startsWith(`user:${userId}:library:`) ||
+          key === `user:${userId}:stats` ||
+          key === `user:${userId}:activity` ||
+          matchesUserMedia(key),
+      );
+      return;
+    }
+    this.cache.clearMatching(
+      (key) =>
+        key.includes(':library:') ||
+        key.endsWith(':stats') ||
+        key.endsWith(':activity') ||
+        matchesUserMedia(key),
+    );
+  }
+
   private getAuthClient(redirectUri?: string): AniListAuth {
-    const port = Bun.env.PORT || '3001';
+    const port = process.env.PORT || '3001';
     const fallbackRedirectUri = `http://localhost:${port}/api/auth/anilist/callback`;
     const resolvedRedirectUri =
-      redirectUri || Bun.env.ANILIST_REDIRECT_URI || fallbackRedirectUri;
+      redirectUri || process.env.ANILIST_REDIRECT_URI || fallbackRedirectUri;
     return new AniListAuth({
       clientId: requireEnv('ANILIST_CLIENT_ID'),
       clientSecret: requireEnv('ANILIST_CLIENT_SECRET'),
@@ -74,7 +129,8 @@ export class AniListService {
 
   async getCurrentUser(token: AuthToken) {
     const accessToken = token.accessToken;
-    const key = `user:${accessToken}:me`;
+    // Key by SHA-256 fingerprint — never store raw OAuth tokens in cache keys.
+    const key = `fp:${tokenFingerprint(accessToken)}:me`;
     return this.cached(key, this.userCacheTtl.currentUser, () =>
       this.getClientWithToken(accessToken).getCurrentUser(),
     );
@@ -95,14 +151,15 @@ export class AniListService {
   }
 
   async getNotifications(accessToken: string) {
-    const key = `user:${accessToken}:notifications`;
+    const key = `fp:${tokenFingerprint(accessToken)}:notifications`;
     return this.cached(key, this.userCacheTtl.notifications, () =>
       this.getClientWithToken(accessToken).getNotifications(),
     );
   }
 
   async searchManga(query: string, page = 1) {
-    const key = `search:${JSON.stringify({ query, page })}`;
+    const normalized = query.trim().toLowerCase();
+    const key = `search:${normalized}:${page}`;
     return this.cached(key, anilistConfig.cache.searchResults, () =>
       this.guestClient.searchManga(query, page),
     );
@@ -113,7 +170,15 @@ export class AniListService {
     page = 1,
     filters: { sort?: string[]; format?: string; status?: string; genre?: string; country?: string },
   ) {
-    const key = `search:${JSON.stringify({ query, page, filters })}`;
+    const normalized = query.trim().toLowerCase();
+    const sortedFilters = JSON.stringify({
+      sort: filters.sort ?? null,
+      format: filters.format ?? null,
+      status: filters.status ?? null,
+      genre: filters.genre ?? null,
+      country: filters.country ?? null,
+    });
+    const key = `search:${normalized}:${page}:${sortedFilters}`;
     return this.cached(key, anilistConfig.cache.searchResults, () =>
       this.guestClient.searchManga(query, page, filters),
     );
@@ -148,7 +213,8 @@ export class AniListService {
   }
 
   async getMangaDetailsForUser(accessToken: string, id: number) {
-    return this.getClientWithToken(accessToken).getMangaDetails(id);
+    const key = `fp:${tokenFingerprint(accessToken)}:media:${id}`;
+    return this.cached(key, 60, () => this.getClientWithToken(accessToken).getMangaDetails(id));
   }
 
   async getUserLibrary(userId: number, accessToken: string, status?: MediaListStatus) {
@@ -159,29 +225,55 @@ export class AniListService {
     );
   }
 
-  async updateProgress(accessToken: string, mediaId: number, progress: number) {
-    return this.getClientWithToken(accessToken).updateProgress(mediaId, progress);
+  async updateProgress(accessToken: string, mediaId: number, progress: number, userId?: number) {
+    const res = await this.getClientWithToken(accessToken).updateProgress(mediaId, progress);
+    this.invalidateUserCache(userId, mediaId);
+    return res;
   }
 
-  async updateStatus(accessToken: string, mediaId: number, status: MediaListStatus) {
-    return this.getClientWithToken(accessToken).updateStatus(mediaId, status);
+  async updateStatus(
+    accessToken: string,
+    mediaId: number,
+    status: MediaListStatus,
+    userId?: number,
+  ) {
+    const res = await this.getClientWithToken(accessToken).updateStatus(mediaId, status);
+    this.invalidateUserCache(userId, mediaId);
+    return res;
   }
 
-  async updateEntry(accessToken: string, input: {
-    mediaId: number;
-    status?: MediaListStatus;
-    score?: number;
-    progress?: number;
-    notes?: string;
-  }) {
-    return this.getClientWithToken(accessToken).updateEntry(input);
+  async updateEntry(
+    accessToken: string,
+    input: {
+      mediaId: number;
+      status?: MediaListStatus;
+      score?: number;
+      progress?: number;
+      notes?: string;
+    },
+    userId?: number,
+  ) {
+    const res = await this.getClientWithToken(accessToken).updateEntry({
+      ...input,
+      // The mutation takes whole numbers only.
+      ...(input.score !== undefined ? { score: Math.round(input.score) } : {}),
+      ...(input.progress !== undefined ? { progress: Math.floor(input.progress) } : {}),
+    });
+    this.invalidateUserCache(userId, input.mediaId);
+    return res;
   }
 
-  async addToList(accessToken: string, mediaId: number, status: MediaListStatus) {
-    return this.getClientWithToken(accessToken).addToList(mediaId, status);
+  async addToList(accessToken: string, mediaId: number, status: MediaListStatus, userId?: number) {
+    const res = await this.getClientWithToken(accessToken).addToList(mediaId, status);
+    this.invalidateUserCache(userId, mediaId);
+    return res;
   }
 
-  async removeFromList(accessToken: string, entryId: number) {
-    return this.getClientWithToken(accessToken).removeFromList(entryId);
+  async removeFromList(accessToken: string, entryId: number, userId?: number) {
+    const res = await this.getClientWithToken(accessToken).removeFromList(entryId);
+    this.invalidateUserCache(userId);
+    return res;
   }
 }
+
+export const anilistService = AniListService.getInstance();

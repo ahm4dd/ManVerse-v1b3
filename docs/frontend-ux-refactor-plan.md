@@ -47,7 +47,7 @@ Completed in current implementation batch:
 - First page modular split started:
   - details page formatting/provider helper utilities extracted to `app/pages/details/helpers.ts`
   - home page constants/types/utils extracted to `app/pages/home/*`
-- GSAP choreography baseline shipped:
+- GSAP choreography baseline shipped (removed on 2026-12-26: entrances are now CSS, and GSAP is no longer a dependency):
   - `gsap` + `@gsap/react` integrated
   - shared GSAP tokens in `app/lib/gsap.ts`
   - reusable hooks in `app/hooks/useGsapReveal.ts` and `app/hooks/useGsapCardHover.ts`

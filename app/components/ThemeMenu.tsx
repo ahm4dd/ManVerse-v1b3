@@ -45,7 +45,7 @@ const ThemeMenu: React.FC<ThemeMenuProps> = ({
         <DropdownMenu.Trigger asChild>
           <button
             aria-label="Toggle theme menu"
-            className="glass-control p-2.5 rounded-xl text-gray-300 hover:text-white"
+            className="glass-control flex h-10 w-10 items-center justify-center rounded-full text-gray-300 hover:text-white"
             type="button"
           >
             <PaletteIcon className="w-5 h-5" />

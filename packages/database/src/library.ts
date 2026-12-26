@@ -36,142 +36,142 @@ export interface ReadingProviderEntry {
 export function upsertLibraryEntry(input: LibraryEntryInput): LibraryEntryRecord {
   const db = getDatabase();
   const now = Math.floor(Date.now() / 1000);
-  const createdAt = input.created_at ?? now;
-  const updatedAt = input.updated_at ?? now;
-  const params = {
-    $user_id: input.user_id,
-    $anilist_id: input.anilist_id,
-    $provider: input.provider ?? null,
-    $provider_manga_id: input.provider_manga_id ?? null,
-    $anilist_entry_id: input.anilist_entry_id ?? null,
-    $status: input.status,
-    $progress: input.progress ?? 0,
-    $score: input.score ?? null,
-    $notes: input.notes ?? null,
-    $is_favorite: input.is_favorite ?? 0,
-    $started_at: input.started_at ?? null,
-    $completed_at: input.completed_at ?? null,
-    $created_at: createdAt,
-    $updated_at: updatedAt,
-  };
+  const has = <K extends keyof LibraryEntryInput>(key: K): number =>
+    input[key] !== undefined ? 1 : 0;
 
-  const insert = db.prepare(`
-    INSERT OR IGNORE INTO user_library (
-      user_id,
-      anilist_id,
-      provider,
-      provider_manga_id,
-      anilist_entry_id,
-      status,
-      progress,
-      score,
-      notes,
-      is_favorite,
-      started_at,
-      completed_at,
-      created_at,
-      updated_at
-    ) VALUES (
-      $user_id,
-      $anilist_id,
-      $provider,
-      $provider_manga_id,
-      $anilist_entry_id,
-      $status,
-      $progress,
-      $score,
-      $notes,
-      $is_favorite,
-      $started_at,
-      $completed_at,
-      $created_at,
-      $updated_at
+  const row = db
+    .query(
+      `INSERT INTO user_library (
+        user_id,
+        anilist_id,
+        provider,
+        provider_manga_id,
+        anilist_entry_id,
+        status,
+        progress,
+        score,
+        notes,
+        is_favorite,
+        started_at,
+        completed_at,
+        created_at,
+        updated_at
+      ) VALUES (
+        $user_id,
+        $anilist_id,
+        $provider,
+        $provider_manga_id,
+        $anilist_entry_id,
+        $status,
+        $progress,
+        $score,
+        $notes,
+        $is_favorite,
+        $started_at,
+        $completed_at,
+        $created_at,
+        $updated_at
+      )
+      ON CONFLICT(user_id, anilist_id) DO UPDATE SET
+        provider = CASE WHEN $has_provider = 1 THEN excluded.provider ELSE user_library.provider END,
+        provider_manga_id = CASE WHEN $has_provider_manga_id = 1 THEN excluded.provider_manga_id ELSE user_library.provider_manga_id END,
+        anilist_entry_id = CASE WHEN $has_anilist_entry_id = 1 THEN excluded.anilist_entry_id ELSE user_library.anilist_entry_id END,
+        status = excluded.status,
+        progress = CASE WHEN $has_progress = 1 THEN excluded.progress ELSE user_library.progress END,
+        score = CASE WHEN $has_score = 1 THEN excluded.score ELSE user_library.score END,
+        notes = CASE WHEN $has_notes = 1 THEN excluded.notes ELSE user_library.notes END,
+        is_favorite = CASE WHEN $has_is_favorite = 1 THEN excluded.is_favorite ELSE user_library.is_favorite END,
+        started_at = CASE WHEN $has_started_at = 1 THEN excluded.started_at ELSE user_library.started_at END,
+        completed_at = CASE WHEN $has_completed_at = 1 THEN excluded.completed_at ELSE user_library.completed_at END,
+        updated_at = excluded.updated_at
+      RETURNING *`,
     )
-  `);
+    .get<LibraryEntryRecord>({
+      $user_id: input.user_id,
+      $anilist_id: input.anilist_id,
+      $provider: input.provider ?? null,
+      $provider_manga_id: input.provider_manga_id ?? null,
+      $anilist_entry_id: input.anilist_entry_id ?? null,
+      $status: input.status,
+      $progress: input.progress ?? 0,
+      $score: input.score ?? null,
+      $notes: input.notes ?? null,
+      $is_favorite: input.is_favorite ?? 0,
+      $started_at: input.started_at ?? null,
+      $completed_at: input.completed_at ?? null,
+      $created_at: input.created_at ?? now,
+      $updated_at: input.updated_at ?? now,
+      $has_provider: has('provider'),
+      $has_provider_manga_id: has('provider_manga_id'),
+      $has_anilist_entry_id: has('anilist_entry_id'),
+      $has_progress: has('progress'),
+      $has_score: has('score'),
+      $has_notes: has('notes'),
+      $has_is_favorite: has('is_favorite'),
+      $has_started_at: has('started_at'),
+      $has_completed_at: has('completed_at'),
+    });
 
-  const update = db.prepare(`
-    UPDATE user_library SET
-      provider = $provider,
-      provider_manga_id = $provider_manga_id,
-      anilist_entry_id = $anilist_entry_id,
-      status = $status,
-      progress = $progress,
-      score = $score,
-      notes = $notes,
-      is_favorite = $is_favorite,
-      started_at = $started_at,
-      completed_at = $completed_at,
-      updated_at = $updated_at
-    WHERE user_id = $user_id AND anilist_id = $anilist_id
-  `);
-
-  const transaction = db.transaction(() => {
-    insert.run(params);
-    update.run(params);
-  });
-
-  transaction();
-
-  return getLibraryEntry(input.user_id, input.anilist_id) as LibraryEntryRecord;
+  return row as LibraryEntryRecord;
 }
 
 export function getLibraryEntry(userId: string, anilistId: number): LibraryEntryRecord | null {
   const db = getDatabase();
   const row = db
-    .prepare('SELECT * FROM user_library WHERE user_id = ? AND anilist_id = ?')
-    .get(userId, anilistId) as LibraryEntryRecord | undefined;
+    .query('SELECT * FROM user_library WHERE user_id = ? AND anilist_id = ?')
+    .get<LibraryEntryRecord>(userId, anilistId);
   return row ?? null;
 }
 
-export function listLibraryEntries(
-  userId: string,
-  status?: string,
-): LibraryEntryWithMedia[] {
+const LIBRARY_WITH_MEDIA_SELECT = `
+  SELECT
+    ul.id as ul_id,
+    ul.user_id as ul_user_id,
+    ul.anilist_id as ul_anilist_id,
+    ul.provider as ul_provider,
+    ul.provider_manga_id as ul_provider_manga_id,
+    ul.anilist_entry_id as ul_anilist_entry_id,
+    ul.status as ul_status,
+    ul.progress as ul_progress,
+    ul.score as ul_score,
+    ul.notes as ul_notes,
+    ul.is_favorite as ul_is_favorite,
+    ul.started_at as ul_started_at,
+    ul.completed_at as ul_completed_at,
+    ul.created_at as ul_created_at,
+    ul.updated_at as ul_updated_at,
+    am.id as am_id,
+    am.title_romaji as am_title_romaji,
+    am.title_english as am_title_english,
+    am.title_native as am_title_native,
+    am.description as am_description,
+    am.cover_large as am_cover_large,
+    am.cover_medium as am_cover_medium,
+    am.banner_image as am_banner_image,
+    am.status as am_status,
+    am.format as am_format,
+    am.chapters as am_chapters,
+    am.volumes as am_volumes,
+    am.genres as am_genres,
+    am.average_score as am_average_score,
+    am.popularity as am_popularity,
+    am.favourites as am_favourites,
+    am.updated_at as am_updated_at,
+    am.country_of_origin as am_country_of_origin,
+    am.cached_at as am_cached_at
+  FROM user_library ul
+  LEFT JOIN anilist_manga am ON am.id = ul.anilist_id
+`;
+
+export function listLibraryEntries(userId: string, status?: string): LibraryEntryWithMedia[] {
   const db = getDatabase();
-  const rows = db
-    .prepare(
-      `SELECT
-        ul.id as ul_id,
-        ul.user_id as ul_user_id,
-        ul.anilist_id as ul_anilist_id,
-        ul.provider as ul_provider,
-        ul.provider_manga_id as ul_provider_manga_id,
-        ul.anilist_entry_id as ul_anilist_entry_id,
-        ul.status as ul_status,
-        ul.progress as ul_progress,
-        ul.score as ul_score,
-        ul.notes as ul_notes,
-        ul.is_favorite as ul_is_favorite,
-        ul.started_at as ul_started_at,
-        ul.completed_at as ul_completed_at,
-        ul.created_at as ul_created_at,
-        ul.updated_at as ul_updated_at,
-        am.id as am_id,
-        am.title_romaji as am_title_romaji,
-        am.title_english as am_title_english,
-        am.title_native as am_title_native,
-        am.description as am_description,
-        am.cover_large as am_cover_large,
-        am.cover_medium as am_cover_medium,
-        am.banner_image as am_banner_image,
-        am.status as am_status,
-        am.format as am_format,
-        am.chapters as am_chapters,
-        am.volumes as am_volumes,
-        am.genres as am_genres,
-        am.average_score as am_average_score,
-        am.popularity as am_popularity,
-        am.favourites as am_favourites,
-        am.updated_at as am_updated_at,
-        am.country_of_origin as am_country_of_origin,
-        am.cached_at as am_cached_at
-       FROM user_library ul
-       LEFT JOIN anilist_manga am ON am.id = ul.anilist_id
-       WHERE ul.user_id = ?
-       ${status ? 'AND ul.status = ?' : ''}
-       ORDER BY ul.updated_at DESC`,
-    )
-    .all(status ? [userId, status] : [userId]) as Array<Record<string, unknown>>;
+  const rows = status
+    ? db
+        .query(`${LIBRARY_WITH_MEDIA_SELECT} WHERE ul.user_id = ? AND ul.status = ? ORDER BY ul.updated_at DESC`)
+        .all<Record<string, unknown>>(userId, status)
+    : db
+        .query(`${LIBRARY_WITH_MEDIA_SELECT} WHERE ul.user_id = ? ORDER BY ul.updated_at DESC`)
+        .all<Record<string, unknown>>(userId);
 
   return rows.map((row) => ({
     entry: {
@@ -220,32 +220,44 @@ export function listLibraryEntries(
 export function deleteLibraryEntry(userId: string, anilistId: number): boolean {
   const db = getDatabase();
   const result = db
-    .prepare('DELETE FROM user_library WHERE user_id = ? AND anilist_id = ?')
+    .query('DELETE FROM user_library WHERE user_id = ? AND anilist_id = ?')
     .run(userId, anilistId);
   return result.changes > 0;
 }
 
-export function listReadingProviderEntries(status: string = 'CURRENT'): ReadingProviderEntry[] {
+export function listReadingProviderEntries(
+  status: string = 'CURRENT',
+  userId?: string,
+): ReadingProviderEntry[] {
   const db = getDatabase();
-  const rows = db
-    .prepare(
-      `SELECT
-        ul.user_id as user_id,
-        ul.anilist_id as anilist_id,
-        ul.provider as provider,
-        ul.provider_manga_id as provider_manga_id,
-        pm.provider_id as provider_id,
-        pm.title as provider_title,
-        am.title_romaji as title_romaji,
-        am.title_english as title_english,
-        am.title_native as title_native,
-        am.cover_large as cover_large
-       FROM user_library ul
-       JOIN provider_manga pm ON pm.id = ul.provider_manga_id
-       LEFT JOIN anilist_manga am ON am.id = ul.anilist_id
-       WHERE ul.status = ? AND ul.provider_manga_id IS NOT NULL`,
-    )
-    .all(status) as Array<Record<string, unknown>>;
+  // A series is linked to a source through its active mapping. One source per series:
+  // MAX() makes SQLite take the other columns from the most recently chosen mapping.
+  const baseSelect = `
+    SELECT
+      ul.user_id as user_id,
+      ul.anilist_id as anilist_id,
+      pm.provider as provider,
+      pm.id as provider_manga_id,
+      pm.provider_id as provider_id,
+      pm.title as provider_title,
+      am.title_romaji as title_romaji,
+      am.title_english as title_english,
+      am.title_native as title_native,
+      am.cover_large as cover_large,
+      MAX(COALESCE(mm.updated_at, 0)) as mapped_at
+    FROM user_library ul
+    LEFT JOIN manga_mappings mm ON mm.anilist_id = ul.anilist_id AND mm.is_active = 1
+    JOIN provider_manga pm ON pm.id = COALESCE(mm.provider_manga_id, ul.provider_manga_id)
+    LEFT JOIN anilist_manga am ON am.id = ul.anilist_id
+  `;
+
+  const rows = userId
+    ? db
+        .query(`${baseSelect} WHERE ul.status = ? AND ul.user_id = ? GROUP BY ul.anilist_id`)
+        .all<Record<string, unknown>>(status, userId)
+    : db
+        .query(`${baseSelect} WHERE ul.status = ? GROUP BY ul.anilist_id`)
+        .all<Record<string, unknown>>(status);
 
   return rows.map((row) => {
     const title =
@@ -269,8 +281,8 @@ export function listReadingProviderEntries(status: string = 'CURRENT'): ReadingP
 
 export function countLibraryEntries(userId: string): number {
   const db = getDatabase();
-  const row = db.prepare('SELECT COUNT(*) as count FROM user_library WHERE user_id = ?').get(userId) as
-    | { count: number }
-    | undefined;
+  const row = db
+    .query('SELECT COUNT(*) as count FROM user_library WHERE user_id = ?')
+    .get<{ count: number }>(userId);
   return row?.count ?? 0;
 }

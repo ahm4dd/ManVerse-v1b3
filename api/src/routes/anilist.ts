@@ -1,8 +1,10 @@
 import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
+import { getAuthSession } from '@manverse/database';
+import type { Context } from 'hono';
 import { requireAuth } from '../middleware/auth.ts';
 import { jsonError, jsonSuccess } from '../utils/response.ts';
 import type { HonoEnv } from '../types/api.ts';
-import { AniListService } from '../services/anilist-service.ts';
+import { anilistService } from '../services/anilist-service.ts';
 import {
   AniListActivitySchema,
   AniListMangaSchema,
@@ -14,14 +16,17 @@ import {
   MediaListStatusSchema,
   SearchResultSchema,
 } from '@manverse/anilist';
-import { verify } from 'hono/jwt';
-import { getJwtAlgorithm, getJwtSecret } from '../utils/jwt.ts';
+import { getJwtSecret, verifySessionJwt } from '../utils/jwt.ts';
 import type { AuthUser } from '../../../shared/types.ts';
 import { ApiErrorSchema, createApiSuccessSchema } from '../openapi/schemas.ts';
+import { LibraryService } from '../services/library-service.ts';
+import { resolveUserKey } from '../utils/user-key.ts';
 import { openApiHook } from '../openapi/hook.ts';
+import { positiveIntParamSchema } from '../utils/validation.ts';
 
 const anilist = new OpenAPIHono<HonoEnv>({ defaultHook: openApiHook });
-const service = new AniListService();
+const service = anilistService;
+const libraryService = new LibraryService();
 
 const errorResponse = {
   description: 'Error',
@@ -47,21 +52,21 @@ const searchSchema = z.object({
 });
 
 const updateProgressSchema = z.object({
-  mediaId: z.number(),
-  progress: z.number(),
+  mediaId: z.number().int().positive(),
+  progress: z.number().int().min(0).max(100000),
 });
 
 const updateStatusSchema = z.object({
-  mediaId: z.number(),
+  mediaId: z.number().int().positive(),
   status: MediaListStatusSchema,
 });
 
 const updateEntrySchema = z.object({
-  mediaId: z.number(),
+  mediaId: z.number().int().positive(),
   status: MediaListStatusSchema.optional(),
-  score: z.number().optional(),
-  progress: z.number().optional(),
-  notes: z.string().optional(),
+  score: z.number().min(0).max(100).optional(),
+  progress: z.number().int().min(0).max(100000).optional(),
+  notes: z.string().max(10000).optional(),
 });
 
 function normalizeSort(input?: string): string[] | undefined {
@@ -101,7 +106,7 @@ function normalizeCountry(input?: string): string | undefined {
   return input.toUpperCase();
 }
 
-async function getOptionalAuth(c: Parameters<typeof anilist.get>[1]): Promise<AuthUser | null> {
+async function getOptionalAuth(c: Context<HonoEnv>): Promise<AuthUser | null> {
   const header = c.req.header('Authorization');
   if (!header || !header.startsWith('Bearer ')) {
     return null;
@@ -109,10 +114,19 @@ async function getOptionalAuth(c: Parameters<typeof anilist.get>[1]): Promise<Au
   const token = header.slice('Bearer '.length).trim();
   if (!token) return null;
   try {
-    return (await verify(token, getJwtSecret(), {
-      alg: getJwtAlgorithm(),
-    })) as AuthUser;
+    const payload = await verifySessionJwt(token);
+    const session = getAuthSession(payload.sid, getJwtSecret());
+    if (!session) return null;
+    return {
+      id: session.anilistUserId,
+      username: payload.username,
+      isGuest: session.isGuest,
+      guestId: payload.guestId,
+      sid: session.id,
+      anilistToken: session.anilistToken ?? undefined,
+    };
   } catch {
+    // Optional auth treats invalid or expired tokens as unauthenticated.
     return null;
   }
 }
@@ -272,7 +286,7 @@ const mediaRoute = createRoute({
   tags: ['anilist'],
   request: {
     params: z.object({
-      id: z.coerce.number().int(),
+      id: positiveIntParamSchema,
     }),
   },
   responses: {
@@ -298,6 +312,11 @@ anilist.openapi(mediaRoute, async (c) => {
   const media = auth?.anilistToken
     ? await service.getMangaDetailsForUser(auth.anilistToken, id)
     : await service.getMangaDetails(id);
+  if (auth?.isGuest) {
+    // AniList knows nothing about a guest; their own library does.
+    const mediaListEntry = libraryService.entryFor(resolveUserKey(auth), id);
+    if (mediaListEntry) return jsonSuccess(c, { ...media, mediaListEntry });
+  }
   return jsonSuccess(c, media);
 });
 
@@ -478,7 +497,12 @@ anilist.openapi(progressRoute, async (c) => {
   }
 
   const body = c.req.valid('json');
-  const result = await service.updateProgress(auth.anilistToken, body.mediaId, body.progress);
+  const result = await service.updateProgress(
+    auth.anilistToken,
+    body.mediaId,
+    body.progress,
+    auth.id ?? undefined,
+  );
   return jsonSuccess(c, result);
 });
 
@@ -521,7 +545,12 @@ anilist.openapi(statusRoute, async (c) => {
   }
 
   const body = c.req.valid('json');
-  const result = await service.updateStatus(auth.anilistToken, body.mediaId, body.status);
+  const result = await service.updateStatus(
+    auth.anilistToken,
+    body.mediaId,
+    body.status,
+    auth.id ?? undefined,
+  );
   return jsonSuccess(c, result);
 });
 
@@ -564,7 +593,7 @@ anilist.openapi(entryRoute, async (c) => {
   }
 
   const body = c.req.valid('json');
-  const result = await service.updateEntry(auth.anilistToken, body);
+  const result = await service.updateEntry(auth.anilistToken, body, auth.id ?? undefined);
   return jsonSuccess(c, result);
 });
 

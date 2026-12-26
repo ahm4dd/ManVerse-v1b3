@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -8,11 +6,12 @@
 
 /* 1. COSMIC (Default Dark) */
 .theme-cosmic {
+  color-scheme: dark;
   --c-background: 15 15 18;        /* #0f0f12 */
   --c-surface: 24 24 27;           /* #18181b */
   --c-surface-highlight: 39 39 42; /* #27272a */
-  --c-primary: 99 102 241;         /* #6366f1 (Indigo) */
-  --c-primary-hover: 79 70 229;    /* #4f46e5 */
+  --c-primary: 97 100 236;
+  --c-primary-hover: 82 85 201;
   --c-on-primary: 255 255 255;     /* White text on Indigo */
   --c-secondary: 161 161 170;      /* #a1a1aa */
 
@@ -21,16 +20,17 @@
 
   --c-text-secondary: 212 212 216; /* gray-300 */
   --c-text-muted: 161 161 170;     /* gray-400 */
-  --c-text-faint: 113 113 122;     /* gray-500 */
+  --c-text-faint: 130 130 138;
 }
 
 /* 2. PAPER (Light Mode - Manga Style) */
 .theme-paper {
+  color-scheme: light;
   --c-background: 245 245 244;     /* #f5f5f4 (Stone 100) */
   --c-surface: 255 255 255;        /* #ffffff */
   --c-surface-highlight: 231 229 228; /* #e7e5e4 (Stone 200) */
-  --c-primary: 234 88 12;          /* #ea580c (Orange 600) */
-  --c-primary-hover: 194 65 12;    /* #c2410c */
+  --c-primary: 201 76 10;
+  --c-primary-hover: 171 65 8;
   --c-on-primary: 255 255 255;     /* White text on Orange */
   --c-secondary: 87 83 78;         /* #57534e */
 
@@ -38,12 +38,13 @@
   --c-bg-contrast: 255 255 255;    /* White (replaces black) */
 
   --c-text-secondary: 68 64 60;    /* Stone 700 */
-  --c-text-muted: 120 113 108;     /* Stone 500 */
-  --c-text-faint: 168 162 158;     /* Stone 400 */
+  --c-text-muted: 100 94 89;
+  --c-text-faint: 115 110 107;
 }
 
 /* 3. CYBERPUNK (High Contrast Neon) */
 .theme-cyberpunk {
+  color-scheme: dark;
   --c-background: 5 5 5;           /* #050505 */
   --c-surface: 10 10 10;           /* #0a0a0a */
   --c-surface-highlight: 30 30 30; /* #1e1e1e */
@@ -56,12 +57,13 @@
   --c-bg-contrast: 0 0 0;
 
   --c-text-secondary: 212 212 216;
-  --c-text-muted: 115 115 115;
-  --c-text-faint: 80 80 80;
+  --c-text-muted: 139 139 139;
+  --c-text-faint: 122 122 122;
 }
 
 /* 4. LUXURY (Gold & Black) */
 .theme-luxury {
+  color-scheme: dark;
   --c-background: 5 5 5;           /* Almost Black */
   --c-surface: 20 20 20;           /* Dark Gray */
   --c-surface-highlight: 40 40 40; /* Gray */
@@ -74,32 +76,33 @@
   --c-bg-contrast: 0 0 0;          /* Pure Black */
 
   --c-text-secondary: 210 210 210;
-  --c-text-muted: 130 130 130;
-  --c-text-faint: 90 90 90;
+  --c-text-muted: 146 146 146;
+  --c-text-faint: 127 127 127;
 }
 
-/* 5. LIQUID GLASS (iOS-inspired translucent palette) */
+/* 5. LIQUID GLASS (default): graphite night with a warm reading-lamp accent */
 .theme-liquid {
-  --c-background: 8 14 24;        /* Deep slate blue */
-  --c-surface: 20 34 52;          /* Frosted panel base */
-  --c-surface-highlight: 36 58 86;
-  --c-primary: 125 211 252;       /* Sky accent */
-  --c-primary-hover: 186 230 253;
-  --c-on-primary: 3 10 20;
-  --c-secondary: 191 219 254;
+  color-scheme: dark;
+  --c-background: 12 12 16;
+  --c-surface: 28 28 35;
+  --c-surface-highlight: 46 46 56;
+  --c-primary: 242 184 128;
+  --c-primary-hover: 248 204 160;
+  --c-on-primary: 34 20 8;
+  --c-secondary: 148 166 224;
 
-  --c-text-main: 241 245 249;
-  --c-bg-contrast: 3 8 15;
+  --c-text-main: 243 240 235;
+  --c-bg-contrast: 6 6 9;
 
-  --c-text-secondary: 203 213 225;
-  --c-text-muted: 148 163 184;
-  --c-text-faint: 100 116 139;
-  --glass-blur: 24px;
-  --glass-sheen-opacity: 0.32;
+  --c-text-secondary: 208 203 196;
+  --c-text-muted: 156 151 145;
+  --c-text-faint: 137 133 129;
+  --glass-blur: 30px;
 }
 
 /* 6. OCEAN DEPTHS */
 .theme-ocean {
+  color-scheme: dark;
   --c-background: 5 14 24;
   --c-surface: 12 25 40;
   --c-surface-highlight: 22 40 62;
@@ -113,13 +116,14 @@
 
   --c-text-secondary: 186 230 253;
   --c-text-muted: 125 160 196;
-  --c-text-faint: 85 112 142;
+  --c-text-faint: 110 133 160;
   --glass-blur: 22px;
   --glass-sheen-opacity: 0.28;
 }
 
 /* 7. TECH INNOVATION */
 .theme-innovation {
+  color-scheme: dark;
   --c-background: 4 8 12;
   --c-surface: 14 24 34;
   --c-surface-highlight: 24 40 56;
@@ -133,13 +137,14 @@
 
   --c-text-secondary: 186 230 253;
   --c-text-muted: 148 163 184;
-  --c-text-faint: 100 116 139;
+  --c-text-faint: 115 131 152;
   --glass-blur: 20px;
   --glass-sheen-opacity: 0.26;
 }
 
 /* 8. MODERN MINIMALIST */
 .theme-minimal {
+  color-scheme: light;
   --c-background: 243 244 246;
   --c-surface: 255 255 255;
   --c-surface-highlight: 229 231 235;
@@ -152,14 +157,15 @@
   --c-bg-contrast: 255 255 255;
 
   --c-text-secondary: 55 65 81;
-  --c-text-muted: 107 114 128;
-  --c-text-faint: 156 163 175;
+  --c-text-muted: 88 95 109;
+  --c-text-faint: 103 110 123;
   --glass-blur: 12px;
   --glass-sheen-opacity: 0.16;
 }
 
 /* 9. MIDNIGHT GALAXY */
 .theme-galaxy {
+  color-scheme: dark;
   --c-background: 6 9 22;
   --c-surface: 13 20 44;
   --c-surface-highlight: 28 41 82;
@@ -173,13 +179,14 @@
 
   --c-text-secondary: 199 210 254;
   --c-text-muted: 148 163 184;
-  --c-text-faint: 100 116 139;
+  --c-text-faint: 115 130 152;
   --glass-blur: 20px;
   --glass-sheen-opacity: 0.24;
 }
 
 /* 10. CUSTOM (Base values, overridden in runtime) */
 .theme-custom {
+  color-scheme: dark;
   --c-background: 5 5 5;
   --c-surface: 20 20 20;
   --c-surface-highlight: 40 40 40;
@@ -192,8 +199,8 @@
   --c-bg-contrast: 0 0 0;
 
   --c-text-secondary: 210 210 210;
-  --c-text-muted: 130 130 130;
-  --c-text-faint: 90 90 90;
+  --c-text-muted: 146 146 146;
+  --c-text-faint: 127 127 127;
 }
 
 html,
@@ -203,14 +210,67 @@ body {
 
 :root {
   --app-height: 100vh;
+  /* Room kept free at the bottom of phone pages for the dock (PhoneDock). */
+  --dock-space: 0px;
   --safe-top: env(safe-area-inset-top);
   --safe-right: env(safe-area-inset-right);
   --safe-bottom: env(safe-area-inset-bottom);
   --safe-left: env(safe-area-inset-left);
-  --glass-blur: 20px;
-  --glass-sheen-opacity: 0.22;
-  --glass-stroke: rgb(var(--c-text-main) / 0.12);
-  --glass-shadow: 0 14px 40px rgb(0 0 0 / 0.35);
+  --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable', 'Segoe UI',
+    'Ubuntu Sans', 'Ubuntu', 'Inter', 'Cantarell', 'Noto Sans', sans-serif;
+  --glass-blur: 22px;
+  --glass-stroke: rgb(var(--c-text-main) / 0.1);
+  --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.09);
+  --glass-shadow: 0 14px 36px rgb(0 0 0 / 0.28);
+  --glass-px: 50%;
+  --glass-py: 0%;
+  --ease-tactile: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Real springs, sampled. `release` is a finger letting go; `travel` carries a cover between pages. */
+  --spring-release: linear(0, 0.066, 0.225, 0.424, 0.624, 0.801, 0.94, 1.038, 1.097, 1.123, 1.125, 1.11, 1.088, 1.062, 1.038, 1.017, 1.002, 0.992, 0.986, 0.984, 0.985, 0.987, 0.99, 0.994, 0.996, 0.999, 1, 1.001, 1);
+  --spring-travel: linear(0, 0.035, 0.118, 0.225, 0.34, 0.453, 0.557, 0.649, 0.728, 0.794, 0.847, 0.889, 0.922, 0.948, 0.966, 0.98, 0.99, 0.996, 1, 1.003, 1.004, 1.005, 1.005, 1.005, 1.004, 1.004, 1.003, 1.003, 1);
+}
+
+@media (max-width: 767px) {
+  :root {
+    --dock-space: 5.25rem;
+  }
+
+  /* Below 16px, iOS zooms the whole page in when a field is tapped. */
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+@property --rim-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 145deg;
+}
+
+@property --atmo-r {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 242;
+}
+
+@property --atmo-g {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 184;
+}
+
+@property --atmo-b {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 128;
+}
+
+@property --atmo-opacity {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
 }
 
 @supports (height: 100dvh) {
@@ -219,21 +279,52 @@ body {
   }
 }
 
+@media (hover: none) and (pointer: coarse) {
+  @supports (height: 100svh) {
+    :root {
+      --app-height: 100svh;
+    }
+  }
+}
+
 html,
 body,
 #root {
   min-height: var(--app-height);
-  height: 100%;
   width: 100%;
 }
 
+html[data-desktop='true'],
+html[data-desktop='true'] body,
+html[data-desktop='true'] #root {
+  height: 100%;
+  overflow: hidden;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+}
+
 body {
-  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-family: var(--font-ui);
   color: rgb(var(--c-text-main));
-  transition: background-color 0.3s ease, color 0.3s ease;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  letter-spacing: -0.006em;
   margin: 0;
+}
+
+::selection {
+  background: rgb(var(--c-primary) / 0.32);
+}
+
+:focus-visible {
+  outline: 2px solid rgb(var(--c-primary) / 0.85);
+  outline-offset: 2px;
 }
 
 .app-canvas {
@@ -242,154 +333,562 @@ body {
   overflow-x: clip;
 }
 
+/* Cover-sampled muted ambient atmosphere wash (lib/cover-atmosphere.ts). */
 .app-canvas::before {
   content: '';
   position: fixed;
-  inset: 0;
+  inset: 0 0 auto 0;
+  height: min(58vh, 520px);
   pointer-events: none;
   z-index: 0;
-  background:
-    radial-gradient(55% 55% at 12% -5%, rgb(var(--c-primary) / 0.18), transparent 70%),
-    radial-gradient(65% 65% at 100% 0%, rgb(var(--c-secondary) / 0.14), transparent 74%),
-    radial-gradient(45% 45% at 50% 100%, rgb(var(--c-primary) / 0.08), transparent 72%);
+  contain: strict;
+  background: radial-gradient(
+    ellipse 85% 95% at 24% 0%,
+    rgb(var(--atmo-r) var(--atmo-g) var(--atmo-b) / var(--atmo-opacity)),
+    transparent 72%
+  );
+  transition:
+    --atmo-r 900ms var(--ease-tactile),
+    --atmo-g 900ms var(--ease-tactile),
+    --atmo-b 900ms var(--ease-tactile),
+    --atmo-opacity 700ms ease-out;
 }
 
-.app-orb {
-  position: fixed;
-  pointer-events: none;
-  border-radius: 9999px;
-  z-index: 0;
-  filter: blur(3px);
-  opacity: 0.22;
-  animation: orbDrift 18s ease-in-out infinite;
+html[data-optics='minimal'] .app-canvas::before {
+  display: none;
 }
 
-.app-orb--one {
-  width: min(38vw, 420px);
-  height: min(38vw, 420px);
-  top: 10%;
-  left: -10%;
-  background: radial-gradient(circle at 28% 30%, rgb(var(--c-primary) / 0.55), transparent 70%);
-}
-
-.app-orb--two {
-  width: min(32vw, 360px);
-  height: min(32vw, 360px);
-  top: 54%;
-  right: -8%;
-  animation-delay: -6s;
-  background: radial-gradient(circle at 68% 32%, rgb(var(--c-secondary) / 0.45), transparent 72%);
-}
+/* In the components layer, so utility classes can still adjust them. */
+@layer components {
+/* ---------- Glass materials ---------- */
 
 .glass-surface {
-  position: relative;
   border: 1px solid var(--glass-stroke);
-  background:
-    linear-gradient(145deg, rgb(var(--c-surface) / 0.9), rgb(var(--c-surface-highlight) / 0.64));
-  backdrop-filter: saturate(145%) blur(var(--glass-blur));
-  box-shadow: var(--glass-shadow);
+  background: rgb(var(--c-surface) / 0.62);
+  -webkit-backdrop-filter: blur(min(var(--glass-blur), 22px)) saturate(170%);
+  backdrop-filter: blur(min(var(--glass-blur), 22px)) saturate(170%);
+  box-shadow: var(--glass-highlight), var(--glass-shadow);
 }
 
-.glass-surface::after {
-  content: '';
+.top-nav-shell {
+  transform: translate3d(0, 0, 0);
+  contain: layout style;
+}
+
+@media (max-width: 767px) {
+  .top-nav-shell {
+    transition: transform 0.34s var(--ease-tactile);
+  }
+
+  .top-nav-shell[data-tucked='true']:not(:focus-within) {
+    transform: translate3d(0, calc(-100% - 0.75rem), 0);
+  }
+}
+
+/* Rows that scroll sideways show it by being cut off at the edge. */
+.scrollbar-hide {
+  scrollbar-width: none;
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+
+.search-row {
+  animation: search-row-in 0.22s var(--ease-tactile);
+}
+
+@keyframes search-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+}
+
+/* ---------- Phone dock ---------- */
+
+.phone-dock {
+  display: flex;
+  height: 3.75rem;
+  left: max(var(--safe-left), 0.75rem);
+  right: max(var(--safe-right), 0.75rem);
+  bottom: calc(var(--safe-bottom) + 0.75rem);
+}
+
+.dock-glass {
+  height: 3.75rem;
+  border: 1px solid rgb(var(--c-text-main) / 0.14);
+  border-radius: 999px;
+  background: rgb(var(--c-surface) / 0.88);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: var(--glass-highlight), 0 10px 28px rgb(0 0 0 / 0.34);
+}
+
+.dock-glass.to-top {
+  width: 3rem;
+  height: 3rem;
+}
+
+html[data-optics='minimal'] .dock-glass {
+  background: rgb(var(--c-surface) / 0.97);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.dock-back {
+  display: flex;
+  width: 92px;
+  align-items: center;
+  justify-content: center;
+  gap: 0.15rem;
+  color: rgb(var(--c-text-main));
+  font-size: 0.9375rem;
+  font-weight: 600;
+  transition: scale 0.5s var(--spring-release);
+}
+
+.dock-back:active {
+  scale: 0.93;
+  transition-duration: 0s;
+}
+
+/* In the reader the dock folds down to a round Back, and unfolds from it. */
+.reader-dock .dock-back {
+  width: 3.75rem;
+  flex: none;
+  overflow: hidden;
+  transition:
+    scale 0.5s var(--spring-release),
+    width 0.34s var(--ease-tactile);
+}
+
+.reader-dock .dock-back span {
+  width: 0;
+  opacity: 0;
+  transition:
+    width 0.34s var(--ease-tactile),
+    opacity 0.16s ease-out;
+}
+
+.reader-dock[data-open='true'] .dock-back {
+  width: 92px;
+}
+
+.reader-dock[data-open='true'] .dock-back span {
+  width: 2.4rem;
+  opacity: 1;
+}
+
+.reader-dock-nav {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+  margin-left: 0.5rem;
+  transform: translateX(-1.5rem) scale(0.9);
+  transform-origin: left;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    transform 0.34s var(--ease-tactile),
+    opacity 0.16s ease-out,
+    visibility 0s 0.16s;
+}
+
+.reader-dock[data-open='true'] .reader-dock-nav {
+  transform: none;
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.reader-dock:not([data-open='true']) {
   pointer-events: none;
+}
+
+.reader-dock .dock-back {
+  pointer-events: auto;
+}
+
+.dock-lens {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 25%;
+  border-radius: 999px;
+  background: rgb(var(--c-text-main) / 0.15);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16);
+}
+
+.dock-tab {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.125rem;
+  border-radius: 999px;
+  color: rgb(var(--c-text-muted));
+  font-size: 0.6875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.dock-tab svg {
+  transition: scale 0.5s var(--spring-release);
+}
+
+.dock-tab[data-lit='true'] {
+  color: rgb(var(--c-text-main));
+}
+
+.dock-tab[data-lit='true'] svg {
+  scale: 1.1;
+}
+
+.dock-tab:active svg {
+  scale: 0.86;
+  transition-duration: 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .top-nav-shell,
+  .dock-back,
+  .reader-dock .dock-back,
+  .reader-dock .dock-back span,
+  .reader-dock-nav,
+  .dock-tab svg {
+    transition: none;
+  }
+
+  .search-row {
+    animation: none;
+  }
+}
+
+/* Real SVG bevel refraction strictly gated to Chromium/WebView2 fine-pointer desktops. */
+html[data-optics='full'] .glass-surface.glass-refract {
+  background: rgb(var(--c-surface) / 0.52);
+  -webkit-backdrop-filter: blur(20px) saturate(180%) url(#liquid-refract);
+  backdrop-filter: blur(20px) saturate(180%) url(#liquid-refract);
+}
+
+html[data-webkit-linux='true'] .glass-surface {
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+html[data-optics='minimal'] .glass-surface {
+  background: rgb(var(--c-surface) / 0.92);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Specular rim sheen confined to glass chrome; pointer-tracked on fine-pointer desktops. */
+.glass-rim {
+  overflow: hidden;
+}
+
+.glass-rim::after {
+  content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: linear-gradient(
-    120deg,
-    rgb(var(--c-text-main) / calc(var(--glass-sheen-opacity) * 0.35)),
-    rgb(var(--c-primary) / var(--glass-sheen-opacity)) 42%,
-    transparent 70%
+  padding: 1px;
+  pointer-events: none;
+  background: radial-gradient(
+    220px circle at var(--glass-px) var(--glass-py),
+    rgb(255 255 255 / 0.28),
+    rgb(255 255 255 / 0.06) 45%,
+    transparent 75%
   );
-  opacity: 0.55;
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0.72;
+  transition: opacity 220ms ease-out;
 }
 
-.glass-control {
-  border: 1px solid rgb(var(--c-text-main) / 0.12);
-  background: rgb(var(--c-surface) / 0.7);
-  box-shadow: 0 10px 26px rgb(0 0 0 / 0.22);
-  backdrop-filter: blur(calc(var(--glass-blur) * 0.6));
-  transition:
-    border-color 0.24s ease,
-    background-color 0.24s ease,
-    color 0.24s ease,
-    box-shadow 0.24s ease,
-    transform 0.24s ease;
+.glass-rim:hover::after {
+  opacity: 1;
 }
 
-.glass-control:hover {
-  border-color: rgb(var(--c-text-main) / 0.22);
-  background: rgb(var(--c-surface-highlight) / 0.58);
-  box-shadow: 0 14px 30px rgb(0 0 0 / 0.28);
+html[data-webkit-linux='true'] .glass-rim::after,
+html[data-optics='minimal'] .glass-rim::after {
+  display: none;
 }
 
-.glass-control[data-active='true'] {
-  border-color: rgb(var(--c-primary) / 0.62);
-  background: linear-gradient(
-    140deg,
-    rgb(var(--c-primary) / 0.18),
-    rgb(var(--c-surface-highlight) / 0.72)
-  );
-  box-shadow:
-    0 0 0 1px rgb(var(--c-primary) / 0.2),
-    0 18px 34px rgb(var(--c-primary) / 0.16);
+.glass-popover,
+.sheet {
+  border: 1px solid var(--glass-stroke);
+  background: rgb(var(--c-surface) / 0.86);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  backdrop-filter: blur(24px) saturate(175%);
+  box-shadow: var(--glass-highlight), 0 28px 64px rgb(0 0 0 / 0.48);
+}
+
+html[data-webkit-linux='true'] .glass-popover,
+html[data-webkit-linux='true'] .sheet {
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+html[data-optics='minimal'] .glass-popover,
+html[data-optics='minimal'] .sheet {
+  background: rgb(var(--c-surface) / 0.96);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .glass-popover {
-  border: 1px solid rgb(var(--c-text-main) / 0.12);
-  background:
-    linear-gradient(160deg, rgb(var(--c-surface) / 0.94), rgb(var(--c-surface-highlight) / 0.78));
-  backdrop-filter: blur(calc(var(--glass-blur) * 1.05));
-  box-shadow:
-    0 24px 42px rgb(0 0 0 / 0.42),
-    0 0 0 1px rgb(var(--c-text-main) / 0.06);
+  border-radius: 20px;
 }
 
+/* A popover inside glass cannot blur the page behind it, so it is nearly solid there. */
+.glass-surface .glass-popover,
+.dock-glass .glass-popover {
+  background: rgb(var(--c-surface) / 0.97);
+}
+
+.sheet {
+  border-radius: 28px;
+}
+
+/* Single blur layer per modal: the sheet blurs, the scrim stays clean and fast. */
+.scrim {
+  background: rgb(0 0 0 / 0.58);
+}
+
+.glass-control {
+  border: 1px solid rgb(var(--c-text-main) / 0.09);
+  background: rgb(var(--c-text-main) / 0.055);
+  box-shadow: var(--glass-highlight);
+  transition:
+    background-color 160ms var(--ease-tactile),
+    border-color 160ms var(--ease-tactile),
+    box-shadow 160ms var(--ease-tactile);
+}
+
+.glass-control:hover {
+  border-color: rgb(var(--c-text-main) / 0.16);
+  background: rgb(var(--c-text-main) / 0.1);
+}
+
+.glass-control[data-active='true'] {
+  border-color: rgb(var(--c-primary) / 0.45);
+  background: rgb(var(--c-primary) / 0.16);
+}
+
+/* A quiet panel for forms and settings. Covers and lists never sit in one. */
+.card {
+  background: rgb(var(--c-text-main) / 0.045);
+  border-radius: 16px;
+}
+
+/* The bar is one piece of glass; its buttons are marks on it, not more glass. */
+.bar .glass-control:not(:hover):not([data-active='true']) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.bar .field {
+  border-color: transparent;
+  background: rgb(var(--c-text-main) / 0.07);
+}
+
+/* ---------- Controls ---------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.6rem;
+  padding: 0 1.15rem;
+  border-radius: 12px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    transform 0.5s var(--spring-release),
+    background-color 0.16s ease-out;
+}
+
+/* Answer the hand at once; only letting go takes time. */
+.btn:hover {
+  transition-duration: 0.5s, 0s;
+}
+
+.btn:active {
+  transform: scale(0.95);
+  transition-duration: 0s;
+}
+
+.btn:disabled {
+  opacity: 0.55;
+}
+
+.btn-primary,
 .glass-login-cta {
-  background: linear-gradient(120deg, rgb(var(--c-primary)), rgb(var(--c-primary-hover)));
+  background: rgb(var(--c-primary));
   color: rgb(var(--c-on-primary));
-  box-shadow:
-    0 14px 34px rgb(var(--c-primary) / 0.32),
-    0 0 0 1px rgb(var(--c-primary) / 0.2);
 }
 
+.btn-primary:hover,
 .glass-login-cta:hover {
-  filter: brightness(1.05);
+  background: rgb(var(--c-primary-hover));
 }
 
-.nav-link {
+.btn-quiet {
+  background: rgb(var(--c-text-main) / 0.08);
+  color: rgb(var(--c-text-main));
+}
+
+.btn-quiet:hover {
+  background: rgb(var(--c-text-main) / 0.16);
+}
+
+.field {
+  min-height: 2.75rem;
+  border-radius: 14px;
+  border: 1px solid rgb(var(--c-text-main) / 0.14);
+  background: transparent;
+  padding: 0.4rem 0.9rem;
+  color: rgb(var(--c-text-main));
+  font-size: 0.875rem;
+}
+
+.field:focus,
+.field:focus-within {
+  outline: none;
+  border-color: rgb(var(--c-primary) / 0.6);
+  box-shadow: 0 0 0 1px rgb(var(--c-primary) / 0.6);
+}
+
+/* Segmented control; the moving pill is animated by framer-motion. */
+/* Small label that sits on artwork. No blur: there are dozens on screen at once. */
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  /* Some rows scroll sideways on a phone; a scrollbar would cover the labels. */
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.segmented::-webkit-scrollbar {
+  display: none;
+}
+
+.segment {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  height: 2.15rem;
+  padding: 0 0.85rem;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+  color: rgb(var(--c-text-muted));
 }
 
-.nav-link::after {
+.segment:hover,
+.segment[data-active='true'] {
+  color: rgb(var(--c-text-main));
+}
+
+.segment-pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgb(var(--c-text-main) / 0.12);
+}
+
+.liquid-pill {
+  background: rgb(var(--c-text-main) / 0.13);
+  border: 1px solid rgb(var(--c-text-main) / 0.08);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.14),
+    0 2px 10px rgb(0 0 0 / 0.14);
+}
+
+.slider {
+  accent-color: rgb(var(--c-primary));
+  height: 1.4rem;
+  cursor: pointer;
+}
+
+.spinner {
+  width: 1.1rem;
+  height: 1.1rem;
+  border-radius: 999px;
+  border: 2px solid rgb(var(--c-text-main) / 0.18);
+  border-top-color: rgb(var(--c-primary));
+  animation: spin 0.8s linear infinite;
+}
+
+/* Compositor-only skeleton sheen (transform instead of background-position). */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  background: rgb(var(--c-text-main) / 0.05);
+}
+
+.skeleton::after {
   content: '';
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -10px;
-  height: 2px;
-  border-radius: 9999px;
-  background: linear-gradient(90deg, rgb(var(--c-primary)), transparent);
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform 0.26s ease;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    100deg,
+    transparent 18%,
+    rgb(var(--c-text-main) / 0.075) 50%,
+    transparent 82%
+  );
+  animation: shimmer 1.35s ease-in-out infinite;
 }
 
-.nav-link[data-active='true']::after,
-.nav-link:hover::after {
-  transform: scaleX(1);
+.filter-rail[data-open='false'] {
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 1, 1);
+  visibility: hidden;
+  transition-property: grid-template-rows, opacity, visibility;
 }
 
-@keyframes orbDrift {
-  0%, 100% {
-    transform: translate3d(0, 0, 0) scale(1);
+.filter-rail[data-open='true'] {
+  transition-duration: 220ms;
+  transition-timing-function: var(--ease-tactile);
+  visibility: visible;
+  transition-property: grid-template-rows, opacity, visibility;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .glass-surface {
+    background: rgb(var(--c-surface) / 0.92);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
   }
-  30% {
-    transform: translate3d(18px, -16px, 0) scale(1.06);
+
+  .glass-rim::after {
+    display: none;
   }
-  65% {
-    transform: translate3d(-14px, 22px, 0) scale(0.96);
+}
+
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes shimmer {
+  to {
+    transform: translateX(100%);
   }
 }
 
@@ -432,8 +931,13 @@ body {
     scroll-behavior: auto;
   }
 
-  .app-orb {
+  .btn:active {
+    transform: none;
+  }
+
+  .skeleton::after {
     animation: none;
+    display: none;
   }
 
   [data-radix-menu-content][data-state='open'],
@@ -444,18 +948,20 @@ body {
 
 /* Custom Scrollbar - Themed */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-track {
-  background: rgb(var(--c-background));
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgb(var(--c-surface-highlight));
-  border-radius: 4px;
+  background: rgb(var(--c-text-main) / 0.14);
+  background-clip: padding-box;
+  border: 3px solid transparent;
+  border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgb(var(--c-primary) / 0.5);
+  background-color: rgb(var(--c-text-main) / 0.28);
 }
 
 /* Utilities */
@@ -469,4 +975,319 @@ body {
 
 .min-h-app {
   min-height: var(--app-height);
+}
+
+/*
+ * Motion. Whatever answers the pointer does so in the same frame. Only things that are
+ * let go of, or that carry you somewhere, take time.
+ */
+@keyframes page-in {
+  from { opacity: 0; }
+}
+@keyframes shake {
+  14% { transform: translateX(-10px); }
+  28% { transform: translateX(10px); }
+  42% { transform: translateX(-7px); }
+  56% { transform: translateX(7px); }
+  72% { transform: translateX(-3px); }
+  86% { transform: translateX(3px); }
+}
+@keyframes menu-in {
+  from { opacity: 0; transform: scale(0.97); }
+}
+
+/* Tabs switch at once, like a tab bar. Going deeper gets a breath; returning never flashes. */
+.page[data-enter='forward'],
+.page[data-enter='still'] { animation: page-in 0.14s ease-out backwards; }
+
+@keyframes mobile-page-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.986);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .app-canvas::before {
+    display: none;
+  }
+
+  .page[data-enter='forward'] {
+    transform-origin: 50% 14%;
+    animation: mobile-page-in 220ms var(--ease-tactile) backwards;
+  }
+
+  .page[data-enter='back'] {
+    animation: none;
+  }
+}
+.shake { animation: shake 0.38s cubic-bezier(0.36, 0.07, 0.19, 0.97); }
+.menu-in {
+  animation: menu-in 0.16s var(--ease-tactile) backwards;
+}
+
+@starting-style {
+  .menu-in {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+}
+
+.deck-copy {
+  animation: deck-copy-in 240ms var(--ease-tactile) backwards;
+}
+
+@keyframes deck-copy-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+}
+
+/* Details that arrive after the page itself: they fade in where they belong, nothing moves. */
+.arrive { animation: page-in 0.2s ease-out backwards; }
+/* Only shown when the wait is long enough to need explaining. */
+.arrive-late { animation: page-in 0.2s ease-out 0.7s backwards; }
+
+/*
+ * The cover you press travels to the page it opens (lib/cover-travel.ts). The page you
+ * leave fades off the new one, which is already in place underneath.
+ */
+@keyframes page-out {
+  to { opacity: 0; }
+}
+/* Shortened, not removed: an animation that is put back would play again on landing. */
+html[data-travelling] .page { animation-duration: 0s; }
+::view-transition {
+  pointer-events: none;
+}
+::view-transition-old(root) {
+  z-index: 1;
+  mix-blend-mode: normal;
+  animation: page-out 0.18s ease-out both;
+}
+::view-transition-new(root) {
+  mix-blend-mode: normal;
+  animation: none;
+}
+::view-transition-group(cover) {
+  z-index: 2;
+  animation-duration: 0.38s;
+  animation-timing-function: var(--spring-travel);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 0.42);
+  border-radius: 5px;
+}
+::view-transition-old(cover) {
+  display: none;
+}
+::view-transition-new(cover) {
+  animation: none;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+/* ---------- Type ---------- */
+
+/* Narrow and heavy, like the lettering on a spine. */
+.title,
+.figure {
+  font-weight: 700;
+  font-stretch: 75%;
+  letter-spacing: -0.012em;
+  line-height: 1.02;
+  color: rgb(var(--c-text-main));
+}
+.figure {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Books ---------- */
+
+.book {
+  border-radius: 2px 5px 5px 2px;
+  background: rgb(var(--c-surface-highlight));
+  outline: 1px solid rgb(var(--c-text-main) / 0.08);
+  outline-offset: -1px;
+}
+
+/* A cover you point at comes a little way off the shelf, and goes back when you leave. */
+.volume {
+  display: block;
+  aspect-ratio: 2 / 3;
+}
+.volume > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.2s ease-out;
+}
+@media (hover: hover) {
+  .volume-link:hover .volume > img,
+  .volume-link:focus-visible .volume > img {
+    transform: translateY(-6px);
+    transition-duration: 0.09s;
+  }
+}
+.volume-link:active .volume > img {
+  transform: translateY(-2px);
+  transition-duration: 0s;
+}
+
+/* A line you can press. The highlight reaches past the text without moving it. */
+.row {
+  border-radius: 6px;
+}
+.row:hover {
+  background: rgb(var(--c-text-main) / 0.07);
+  box-shadow: 0 0 0 8px rgb(var(--c-text-main) / 0.07);
+}
+.row:active {
+  opacity: 0.7;
+}
+
+/* ---------- Rows and the deck ---------- */
+
+.shelf {
+  display: flex;
+  gap: 1.25rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 8px 8px;
+  margin: -4px -8px -8px;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 8px;
+  scrollbar-width: none;
+}
+.shelf::-webkit-scrollbar,
+.deck::-webkit-scrollbar {
+  display: none;
+}
+.shelf > * {
+  flex: none;
+  scroll-snap-align: start;
+}
+.shelf[data-held='true'],
+.deck[data-held='true'] {
+  scroll-snap-type: none;
+}
+.shelf[data-dragging='true'],
+.deck[data-dragging='true'] {
+  cursor: grabbing;
+  user-select: none;
+}
+
+/*
+ * The deck: the first cover stands at full size and the rest wait beside it. Where each
+ * one is comes straight from the scroll position, so it moves exactly as you push it.
+ */
+.deck {
+  --big: clamp(168px, 20vw, 256px);
+  --small: 0.66;
+  --gap: 14px;
+  --slot: calc(var(--big) * var(--small) + var(--gap));
+  display: flex;
+  height: calc(var(--big) * 1.5);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.deck::after {
+  content: '';
+  flex: none;
+  width: calc(100% - var(--slot));
+}
+.deck > li {
+  position: relative;
+  flex: none;
+  width: var(--slot);
+  scroll-snap-align: start;
+  view-timeline: --cover inline;
+}
+.deck-cover {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: var(--big);
+  height: calc(var(--big) * 1.5);
+  transform-origin: 0 100%;
+  transform: translateX(calc(var(--big) * (1 - var(--small)))) scale(var(--small));
+}
+.deck-cover > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.deck-cover:hover > img {
+  filter: brightness(1.1);
+}
+@keyframes deck-step-up {
+  from { transform: translateX(calc(var(--big) * (1 - var(--small)))) scale(var(--small)); }
+  to { transform: none; }
+}
+/* Holds its place while the next cover slides over it. */
+@keyframes deck-stay {
+  to { transform: translateX(var(--slot)); }
+}
+/* Older engines: the cover in front takes its place once the push has settled on it. */
+@supports not (animation-timeline: view(inline)) {
+  .deck-cover[aria-current='true'] { transform: none; }
+}
+@supports (animation-timeline: view(inline)) {
+  .deck-cover {
+    animation: deck-step-up linear both, deck-stay linear forwards;
+    animation-timeline: --cover, --cover;
+    animation-range: exit -100% exit 0%, exit 0% exit 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page,
+  .shake,
+  .menu-in,
+  .deck-copy,
+  .arrive,
+  .arrive-late,
+  .animate-fade-in,
+  .animate-pulse,
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+  .skeleton::after,
+  .glass-rim::after,
+  .app-canvas::before {
+    animation: none !important;
+    transition: none !important;
+  }
+  .deck-cover {
+    animation: none !important;
+  }
+  .deck-cover[aria-current='true'] {
+    transform: none !important;
+  }
+  .filter-rail {
+    transition: none !important;
+  }
+  .reader-hud {
+    transition-property: opacity, visibility !important;
+    transition-duration: 120ms !important;
+  }
+  .glass-control {
+    transition: none !important;
+  }
+  .volume > img {
+    transition: none !important;
+    transform: none !important;
+  }
 }

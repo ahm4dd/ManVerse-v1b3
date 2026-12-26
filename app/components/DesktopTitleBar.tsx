@@ -1,19 +1,25 @@
 import React, { useEffect, useState } from 'react';
+import logoUrl from '../assets/logo.png';
 import { desktopApi } from '../lib/desktop';
 
 const DesktopTitleBar: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false);
+  const [isFocused, setIsFocused] = useState(true);
 
   useEffect(() => {
     if (!desktopApi.isAvailable) return;
     desktopApi.getWindowState?.().then((state) => {
       if (state) setIsMaximized(state.isMaximized);
     });
-    const unsubscribe = desktopApi.onWindowState?.((state) => {
+    const unsubscribeState = desktopApi.onWindowState?.((state) => {
       setIsMaximized(state.isMaximized);
     });
+    const unsubscribeFocus = desktopApi.onWindowFocus?.((focused) => {
+      setIsFocused(focused);
+    });
     return () => {
-      unsubscribe?.();
+      unsubscribeState?.();
+      unsubscribeFocus?.();
     };
   }, []);
 
@@ -25,20 +31,30 @@ const DesktopTitleBar: React.FC = () => {
 
   return (
     <div
-      className="fixed top-0 left-0 right-0 z-[80] h-9 bg-[#0b0b0f] border-b border-white/5 flex items-center justify-between px-3"
-      style={{ WebkitAppRegion: 'drag' }}
+      data-tauri-drag-region
+      className="relative z-[80] h-9 flex-none bg-background border-b border-white/5 flex items-center justify-between px-3 select-none"
     >
-      <div className="flex items-center gap-2 text-xs font-semibold text-gray-400 tracking-wide">
+      <div
+        data-tauri-drag-region
+        className={`flex items-center gap-2 text-xs font-semibold text-gray-400 tracking-wide transition-opacity duration-150 ${
+          isFocused ? 'opacity-100' : 'opacity-60'
+        }`}
+      >
         <img
-          src="/logo.png"
+          src={logoUrl}
           alt="ManVerse"
+          data-tauri-drag-region="false"
           className="w-4 h-4 rounded-sm object-contain"
-          style={{ WebkitAppRegion: 'no-drag' }}
         />
-        <span>ManVerse</span>
+        <span data-tauri-drag-region>ManVerse</span>
       </div>
 
-      <div className="flex items-center gap-1" style={{ WebkitAppRegion: 'no-drag' }}>
+      <div
+        data-tauri-drag-region="false"
+        className={`flex items-center gap-1 transition-opacity duration-150 ${
+          isFocused ? 'opacity-100' : 'opacity-60'
+        }`}
+      >
         <button
           onClick={() => desktopApi.minimizeWindow?.()}
           className="h-6 w-10 rounded-md text-gray-300 hover:bg-white/10 transition-colors flex items-center justify-center"

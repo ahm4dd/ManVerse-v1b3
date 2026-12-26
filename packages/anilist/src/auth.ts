@@ -1,31 +1,32 @@
 import { createServer, type Server } from 'node:http';
-import { parse as parseUrl } from 'node:url';
-import { AuthTokenSchema, type AuthToken, AniListAuthError } from './types.js';
-import { anilistConfig } from './config/anilist.config.js';
+import { AuthTokenSchema, type AuthToken, AniListAuthError } from './types.ts';
+import { anilistConfig } from './config/anilist.config.ts';
 
-/**
- * OAuth authentication options
- */
 export interface AuthOptions {
   clientId: string;
   clientSecret: string;
   redirectUri?: string;
+  callbackTimeoutMs?: number;
   onAuthorizationUrl?: (url: string) => void | Promise<void>;
 }
 
+const DEFAULT_CALLBACK_TIMEOUT_MS = 300_000;
+const TOKEN_EXCHANGE_TIMEOUT_MS = 15_000;
+
 /**
- * AniList OAuth 2.0 authentication handler
- * Implements Implicit Grant flow with local callback server
+ * AniList OAuth 2.0 authentication handler (Authorization Code flow with local callback server).
  */
 export class AniListAuth {
   private config = anilistConfig.oauth;
   private server?: Server;
+  private timeoutId?: ReturnType<typeof setTimeout>;
 
-  constructor(private options: AuthOptions) {}
+  private options: AuthOptions;
 
-  /**
-   * Generate OAuth authorization URL
-   */
+  constructor(options: AuthOptions) {
+    this.options = options;
+  }
+
   getAuthorizationUrl(): string {
     const params = new URLSearchParams({
       client_id: this.options.clientId,
@@ -36,61 +37,55 @@ export class AniListAuth {
     return `${this.config.authorizeUrl}?${params}`;
   }
 
-  /**
-   * Start OAuth flow with local callback server
-   * Opens authorization URL and waits for callback
-   * @returns Access token
-   */
   async authenticate(): Promise<AuthToken> {
     const authUrl = this.getAuthorizationUrl();
 
-    // Notify caller about authorization URL (to open browser)
     if (this.options.onAuthorizationUrl) {
       await this.options.onAuthorizationUrl(authUrl);
-    } else {
-      console.log('\n📋 Please visit this URL to authorize:');
-      console.log(`\n   ${authUrl}\n`);
     }
 
-    // Start local server to receive callback
     const code = await this.waitForCallback();
-
-    // Exchange code for token
-    const token = await this.exchangeCodeForToken(code);
-
-    return token;
+    return this.exchangeCodeForToken(code);
   }
 
-  /**
-   * Start local HTTP server and wait for OAuth callback
-   * @returns Authorization code
-   */
   private waitForCallback(): Promise<string> {
     return new Promise((resolve, reject) => {
-      this.server = createServer((req, res) => {
-        const url = parseUrl(req.url || '', true);
+      let settled = false;
 
-        if (url.pathname === '/callback') {
-          const code = url.query.code as string;
-          const error = url.query.error as string;
+      const finish = (outcome: { code?: string; error?: Error }) => {
+        if (settled) return;
+        settled = true;
+        this.cleanup();
+        if (outcome.error) reject(outcome.error);
+        else resolve(outcome.code as string);
+      };
+
+      const redirectUrl = new URL(this.options.redirectUri || this.config.redirectUri);
+      const callbackPath = redirectUrl.pathname || '/callback';
+      const port = Number(redirectUrl.port || 8888);
+
+      const server = createServer((req, res) => {
+        const parsed = new URL(req.url || '/', `http://127.0.0.1:${port}`);
+
+        if (parsed.pathname === callbackPath) {
+          const code = parsed.searchParams.get('code');
+          const error = parsed.searchParams.get('error');
 
           if (error) {
-            res.writeHead(400, { 'Content-Type': 'text/html' });
+            res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
             res.end(
-              '<html><body><h1>❌ Authorization Failed</h1><p>You can close this window.</p></body></html>',
+              '<html><body><h1>Authorization Failed</h1><p>You can close this window.</p></body></html>',
             );
-            reject(new AniListAuthError(`OAuth error: ${error}`));
-            this.server?.close();
+            finish({ error: new AniListAuthError(`OAuth error: ${error}`) });
             return;
           }
 
           if (code) {
-            res.writeHead(200, { 'Content-Type': 'text/html' });
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
             res.end(
-              '<html><body><h1>✅ Authorization Successful!</h1><p>You can close this window and return to the terminal.</p></body></html>',
+              '<html><body><h1>Authorization Successful</h1><p>You can close this window.</p></body></html>',
             );
-            resolve(code);
-            this.server?.close();
+            finish({ code });
             return;
           }
         }
@@ -99,28 +94,29 @@ export class AniListAuth {
         res.end('Not found');
       });
 
-      // TODO: replace the magic number with a config option
-      const port = new URL(this.options.redirectUri || this.config.redirectUri).port || 8888;
-      this.server.listen(Number(port), () => {
-        console.log(`🔓 Listening for OAuth callback on port ${port}...`);
+      this.server = server;
+      server.on('error', (err) => {
+        finish({
+          error: new AniListAuthError(`OAuth callback server error: ${err.message}`),
+        });
       });
 
-      // Timeout after 5 minutes
-      setTimeout(() => {
-        reject(new AniListAuthError('OAuth timeout - no callback received within 5 minutes'));
-        this.server?.close();
-      }, 300000);
+      server.listen(port, '127.0.0.1');
+
+      const timeoutMs = this.options.callbackTimeoutMs ?? DEFAULT_CALLBACK_TIMEOUT_MS;
+      this.timeoutId = setTimeout(() => {
+        finish({
+          error: new AniListAuthError('OAuth timeout - no callback received in time'),
+        });
+      }, timeoutMs);
+      this.timeoutId.unref?.();
     });
   }
 
-  /**
-   * Exchange authorization code for access token
-   * @param code Authorization code from callback
-   * @returns Access token with expiration info
-   */
   async exchangeCodeForToken(code: string): Promise<AuthToken> {
     const response = await fetch(this.config.tokenUrl, {
       method: 'POST',
+      signal: AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -139,26 +135,29 @@ export class AniListAuth {
       throw new AniListAuthError(`Token exchange failed: ${error}`);
     }
 
-    const data = await response.json();
+    const data = (await response.json()) as {
+      access_token: string;
+      token_type?: string;
+      expires_in?: number;
+    };
 
-    // AniList tokens don't expire, but set a far future date
-    const token = AuthTokenSchema.parse({
+    return AuthTokenSchema.parse({
       accessToken: data.access_token,
       tokenType: data.token_type,
-      expiresIn: data.expires_in || 31536000, // 1 year default
+      expiresIn: data.expires_in || 31536000,
       expiresAt: Date.now() + (data.expires_in || 31536000) * 1000,
     });
-
-    return token;
   }
 
-  /**
-   * Clean up callback server if still running
-   */
   cleanup(): void {
+    if (this.timeoutId) {
+      clearTimeout(this.timeoutId);
+      this.timeoutId = undefined;
+    }
     if (this.server) {
-      this.server.close();
+      const srv = this.server;
       this.server = undefined;
+      srv.close();
     }
   }
 }

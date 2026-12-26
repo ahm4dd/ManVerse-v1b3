@@ -1,4 +1,5 @@
 import type { Source } from './providers';
+import { readingLog } from './reading-log';
 
 export interface HistoryItem {
   seriesId: string;
@@ -123,6 +124,8 @@ export const history = {
     const filtered = current.filter((_, idx) => idx !== matchIndex);
     const updated = [updatedEntry, ...filtered].slice(0, MAX_HISTORY);
 
+    // Record before saving: a first run seeds the log from the list as it was.
+    readingLog.record(updatedEntry);
     localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
   },
 
@@ -208,12 +211,14 @@ export const history = {
 
   clear: () => {
     localStorage.removeItem(HISTORY_KEY);
+    readingLog.clear();
   },
 
   clearSeries: (match: HistoryMatch) => {
     if (typeof window === 'undefined') return;
     const current = history.get();
     const updated = current.filter((entry) => !matchesEntry(entry, match));
+    readingLog.forget([match.seriesId, match.anilistId, match.providerSeriesId], match.title);
     localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
   }
 };

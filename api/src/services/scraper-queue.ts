@@ -1,9 +1,11 @@
-import { Providers } from '@manverse/core';
-import crypto from 'node:crypto';
+import { Providers, type ProviderType } from '@manverse/core';
+import { ScraperError } from '@manverse/scrapers';
+import { randomUUID } from 'node:crypto';
 import { perfMonitor } from './perf-monitor.ts';
 
-export type Provider = (typeof Providers)[keyof typeof Providers];
+export type Provider = ProviderType;
 export type ScraperOperation = 'search' | 'details' | 'chapters' | 'chapter' | 'image';
+export type ScraperLane = 'http' | 'browser';
 
 export type ScraperQueueLimits = {
   enabled: boolean;
@@ -28,6 +30,10 @@ export type ScraperQueueStatus = {
   updatedAt: string;
   global: ScraperQueueGlobalStatus;
   providers: ScraperQueueProviderStatus[];
+  lanes?: {
+    http: ScraperQueueGlobalStatus;
+    browser: ScraperQueueGlobalStatus;
+  };
 };
 
 export type ScraperQueueSnapshot = {
@@ -36,70 +42,146 @@ export type ScraperQueueSnapshot = {
   status: ScraperQueueStatus;
 };
 
-const DEFAULT_GLOBAL_LIMIT = 4;
-const DEFAULT_PROVIDER_LIMITS: Record<Provider, number> = {
-  [Providers.AsuraScans]: 2,
-  [Providers.MangaGG]: 1,
-  [Providers.MangaFire]: 1,
-  [Providers.Toonily]: 2,
+const ALL_PROVIDERS = Object.values(Providers) as Provider[];
+
+const DEFAULT_HTTP_GLOBAL_LIMIT = 12;
+const DEFAULT_HTTP_PROVIDER_LIMITS: Record<Provider, number> = {
+  [Providers.AsuraScans]: 6,
+  [Providers.MangaGG]: 4,
+  [Providers.MangaFire]: 4,
+  [Providers.Toonily]: 4,
 };
 
-const clampLimit = (value: number, fallback: number) => {
+const DEFAULT_BROWSER_GLOBAL_LIMIT = 2;
+const DEFAULT_BROWSER_PROVIDER_LIMIT = 1;
+const SAFETY_CAP_WHEN_DISABLED = { http: 20, browser: 4 };
+const DEFAULT_MAX_QUEUE_DEPTH = 64;
+const DEFAULT_QUEUE_WAIT_TIMEOUT_MS = 30_000;
+
+const clampLimit = (value: number, fallback: number): number => {
   if (!Number.isFinite(value)) return fallback;
-  return Math.max(1, Math.min(Math.floor(value), 10));
+  return Math.max(1, Math.min(Math.floor(value), 20));
 };
 
-type QueueTask<T> = {
+interface QueueTask<T> {
   id: string;
   provider: Provider;
   operation: ScraperOperation;
+  lane: ScraperLane;
   enqueuedAt: number;
+  enqueuedPerf: number;
   run: () => Promise<T>;
   resolve: (value: T | PromiseLike<T>) => void;
   reject: (reason?: unknown) => void;
   signal?: AbortSignal;
   abortHandler?: () => void;
+  waitTimer?: ReturnType<typeof setTimeout>;
   started?: boolean;
-};
+  settled?: boolean;
+}
 
-const isHighPriorityOperation = (operation: ScraperOperation) => operation !== 'image';
+class LaneState {
+  activeGlobal = 0;
+  activeByProvider = new Map<Provider, number>();
+  queues = new Map<Provider, QueueTask<unknown>[]>();
+  cursor = 0;
+  globalLimit: number;
+  providerLimits: Map<Provider, number>;
 
-class ScraperQueue {
+  constructor(globalLimit: number, providerLimits: Record<Provider, number>) {
+    this.globalLimit = globalLimit;
+    this.providerLimits = new Map(Object.entries(providerLimits) as Array<[Provider, number]>);
+  }
+
+  getQueue(provider: Provider): QueueTask<unknown>[] {
+    let q = this.queues.get(provider);
+    if (!q) {
+      q = [];
+      this.queues.set(provider, q);
+    }
+    return q;
+  }
+
+  totalQueued(): number {
+    let sum = 0;
+    for (const q of this.queues.values()) sum += q.length;
+    return sum;
+  }
+
+  getProviderLimit(provider: Provider): number {
+    return this.providerLimits.get(provider) ?? 1;
+  }
+
+  removeTask(task: QueueTask<unknown>): void {
+    const q = this.getQueue(task.provider);
+    const idx = q.indexOf(task);
+    if (idx >= 0) q.splice(idx, 1);
+  }
+}
+
+export class ScraperQueue {
   private enabled = true;
-  private globalLimit = DEFAULT_GLOBAL_LIMIT;
-  private providerLimits = new Map<Provider, number>(Object.entries(DEFAULT_PROVIDER_LIMITS) as [Provider, number][]);
-  private activeGlobal = 0;
-  private activeByProvider = new Map<Provider, number>();
-  private queues = new Map<Provider, QueueTask<unknown>[]>();
+  private readonly maxQueueDepth: number;
+  private readonly queueWaitTimeoutMs: number;
+  private readonly httpLane: LaneState;
+  private readonly browserLane: LaneState;
   private draining = false;
+
+  constructor(options?: { maxQueueDepth?: number; queueWaitTimeoutMs?: number }) {
+    this.maxQueueDepth = options?.maxQueueDepth ?? DEFAULT_MAX_QUEUE_DEPTH;
+    this.queueWaitTimeoutMs = options?.queueWaitTimeoutMs ?? DEFAULT_QUEUE_WAIT_TIMEOUT_MS;
+    this.httpLane = new LaneState(DEFAULT_HTTP_GLOBAL_LIMIT, DEFAULT_HTTP_PROVIDER_LIMITS);
+    this.browserLane = new LaneState(DEFAULT_BROWSER_GLOBAL_LIMIT, {
+      [Providers.AsuraScans]: DEFAULT_BROWSER_PROVIDER_LIMIT,
+      [Providers.MangaGG]: DEFAULT_BROWSER_PROVIDER_LIMIT,
+      [Providers.MangaFire]: DEFAULT_BROWSER_PROVIDER_LIMIT,
+      [Providers.Toonily]: DEFAULT_BROWSER_PROVIDER_LIMIT,
+    });
+  }
+
+  private laneFor(lane: ScraperLane): LaneState {
+    return lane === 'browser' ? this.browserLane : this.httpLane;
+  }
 
   getDefaults(): ScraperQueueLimits {
     return {
       enabled: true,
-      globalLimit: DEFAULT_GLOBAL_LIMIT,
-      providerLimits: { ...DEFAULT_PROVIDER_LIMITS },
+      globalLimit: DEFAULT_HTTP_GLOBAL_LIMIT,
+      providerLimits: { ...DEFAULT_HTTP_PROVIDER_LIMITS },
     };
   }
 
   getLimits(): ScraperQueueLimits {
     return {
       enabled: this.enabled,
-      globalLimit: this.globalLimit,
-      providerLimits: this.getProviderLimits(),
+      globalLimit: this.httpLane.globalLimit,
+      providerLimits: {
+        [Providers.AsuraScans]: this.httpLane.getProviderLimit(Providers.AsuraScans),
+        [Providers.MangaGG]: this.httpLane.getProviderLimit(Providers.MangaGG),
+        [Providers.MangaFire]: this.httpLane.getProviderLimit(Providers.MangaFire),
+        [Providers.Toonily]: this.httpLane.getProviderLimit(Providers.Toonily),
+      },
     };
   }
 
-  updateLimits(limits: Partial<ScraperQueueLimits>): ScraperQueueLimits {
+  updateLimits(limits: {
+    enabled?: boolean;
+    globalLimit?: number;
+    providerLimits?: Partial<Record<Provider, number>>;
+  }): ScraperQueueLimits {
     if (typeof limits.enabled === 'boolean') {
       this.enabled = limits.enabled;
     }
     if (typeof limits.globalLimit === 'number') {
-      this.globalLimit = clampLimit(limits.globalLimit, this.globalLimit);
+      this.httpLane.globalLimit = clampLimit(limits.globalLimit, this.httpLane.globalLimit);
     }
     if (limits.providerLimits) {
       for (const [provider, limit] of Object.entries(limits.providerLimits)) {
-        if (!Object.values(Providers).includes(provider as Provider)) continue;
-        this.providerLimits.set(provider as Provider, clampLimit(limit, this.getProviderLimit(provider as Provider)));
+        if (!ALL_PROVIDERS.includes(provider as Provider) || typeof limit !== 'number') continue;
+        this.httpLane.providerLimits.set(
+          provider as Provider,
+          clampLimit(limit, this.httpLane.getProviderLimit(provider as Provider)),
+        );
       }
     }
     this.scheduleDrain();
@@ -107,21 +189,36 @@ class ScraperQueue {
   }
 
   status(): ScraperQueueStatus {
-    const providers = Object.values(Providers).map((provider) => ({
+    const providers = ALL_PROVIDERS.map((provider) => ({
       provider,
-      limit: this.getProviderLimit(provider),
-      active: this.activeByProvider.get(provider) ?? 0,
-      queued: this.getQueue(provider).length,
+      limit: this.httpLane.getProviderLimit(provider),
+      active:
+        (this.httpLane.activeByProvider.get(provider) ?? 0) +
+        (this.browserLane.activeByProvider.get(provider) ?? 0),
+      queued:
+        this.httpLane.getQueue(provider).length + this.browserLane.getQueue(provider).length,
     }));
-    const queuedTotal = providers.reduce((sum, entry) => sum + entry.queued, 0);
+
     return {
       updatedAt: new Date().toISOString(),
       global: {
-        limit: this.globalLimit,
-        active: this.activeGlobal,
-        queued: queuedTotal,
+        limit: this.httpLane.globalLimit,
+        active: this.httpLane.activeGlobal + this.browserLane.activeGlobal,
+        queued: this.httpLane.totalQueued() + this.browserLane.totalQueued(),
       },
       providers,
+      lanes: {
+        http: {
+          limit: this.httpLane.globalLimit,
+          active: this.httpLane.activeGlobal,
+          queued: this.httpLane.totalQueued(),
+        },
+        browser: {
+          limit: this.browserLane.globalLimit,
+          active: this.browserLane.activeGlobal,
+          queued: this.browserLane.totalQueued(),
+        },
+      },
     };
   }
 
@@ -138,145 +235,155 @@ class ScraperQueue {
     operation: ScraperOperation,
     run: () => Promise<T>,
     signal?: AbortSignal,
+    lane: ScraperLane = 'http',
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (signal?.aborted) {
-        reject(new Error('Request aborted'));
+        reject(new ScraperError('ABORTED', 'Request aborted', { provider }));
+        return;
+      }
+
+      const targetLane = this.laneFor(lane);
+      const totalQueued = this.httpLane.totalQueued() + this.browserLane.totalQueued();
+      if (totalQueued >= this.maxQueueDepth) {
+        reject(
+          new ScraperError('RATE_LIMITED', 'Scraper queue is full; please retry shortly', {
+            provider,
+            status: 503,
+            retryAfterMs: 3000,
+          }),
+        );
         return;
       }
 
       const task: QueueTask<T> = {
-        id: crypto.randomUUID(),
+        id: randomUUID(),
         provider,
         operation,
+        lane,
         enqueuedAt: Date.now(),
+        enqueuedPerf: performance.now(),
         run,
         resolve,
         reject,
         signal,
       };
 
-      const abortHandler = () => {
-        if (task.started) return;
-        this.removeTask(task);
-        reject(new Error('Request aborted'));
+      const rejectAndCleanup = (reason: unknown) => {
+        if (task.settled || task.started) return;
+        task.settled = true;
+        if (task.waitTimer) clearTimeout(task.waitTimer);
+        if (task.signal && task.abortHandler) {
+          task.signal.removeEventListener('abort', task.abortHandler);
+        }
+        targetLane.removeTask(task as QueueTask<unknown>);
+        reject(reason);
       };
-      task.abortHandler = abortHandler;
+
+      task.abortHandler = () => {
+        rejectAndCleanup(new ScraperError('ABORTED', 'Request aborted', { provider }));
+      };
       if (signal) {
-        signal.addEventListener('abort', abortHandler, { once: true });
+        signal.addEventListener('abort', task.abortHandler, { once: true });
       }
 
-      if (!this.enabled) {
-        this.startTask(task);
-        return;
-      }
+      task.waitTimer = setTimeout(() => {
+        rejectAndCleanup(
+          new ScraperError(
+            'UPSTREAM_TIMEOUT',
+            `Scraper task timed out waiting in queue (${this.queueWaitTimeoutMs}ms)`,
+            { provider, status: 504 },
+          ),
+        );
+      }, this.queueWaitTimeoutMs);
+      task.waitTimer.unref?.();
 
-      this.getQueue(provider).push(task as QueueTask<unknown>);
+      targetLane.getQueue(provider).push(task as QueueTask<unknown>);
       this.scheduleDrain();
     });
   }
 
-  private getQueue(provider: Provider): QueueTask<unknown>[] {
-    const existing = this.queues.get(provider);
-    if (existing) return existing;
-    const queue: QueueTask<unknown>[] = [];
-    this.queues.set(provider, queue);
-    return queue;
-  }
-
-  private getProviderLimit(provider: Provider): number {
-    return this.providerLimits.get(provider) ?? 2;
-  }
-
-  private getProviderLimits(): Record<Provider, number> {
-    const limits: Record<Provider, number> = {
-      [Providers.AsuraScans]: this.getProviderLimit(Providers.AsuraScans),
-      [Providers.MangaGG]: this.getProviderLimit(Providers.MangaGG),
-      [Providers.MangaFire]: this.getProviderLimit(Providers.MangaFire),
-      [Providers.Toonily]: this.getProviderLimit(Providers.Toonily),
-    };
-    return limits;
-  }
-
-  private removeTask(task: QueueTask<unknown>) {
-    const queue = this.getQueue(task.provider);
-    const index = queue.indexOf(task);
-    if (index >= 0) {
-      queue.splice(index, 1);
-    }
-  }
-
-  private shiftNextTask(queue: QueueTask<unknown>[]): QueueTask<unknown> | undefined {
-    if (queue.length === 0) return undefined;
-    const prioritizedIndex = queue.findIndex((task) => isHighPriorityOperation(task.operation));
-    if (prioritizedIndex <= 0) {
-      return queue.shift();
-    }
-    const [task] = queue.splice(prioritizedIndex, 1);
-    return task;
-  }
-
-  private scheduleDrain() {
+  private scheduleDrain(): void {
     if (this.draining) return;
     this.draining = true;
     queueMicrotask(() => {
       this.draining = false;
-      this.drain();
+      this.drainLane(this.httpLane, 'http');
+      this.drainLane(this.browserLane, 'browser');
     });
   }
 
-  private drain() {
-    let progressed = true;
-    const providers = Object.values(Providers);
-
-    if (!this.enabled) {
-      for (const provider of providers) {
-        const queue = this.getQueue(provider);
-        while (queue.length) {
-          const task = this.shiftNextTask(queue);
-          if (!task) break;
-          if (task.signal?.aborted) {
-            task.reject(new Error('Request aborted'));
-            continue;
-          }
-          this.startTask(task);
-        }
-      }
-      return;
+  private shiftNextTask(queue: QueueTask<unknown>[]): QueueTask<unknown> | undefined {
+    if (queue.length === 0) return undefined;
+    const priorityIdx = queue.findIndex((task) => task.operation !== 'image');
+    if (priorityIdx <= 0) {
+      return queue.shift();
     }
+    const [task] = queue.splice(priorityIdx, 1);
+    return task;
+  }
 
+  private drainLane(laneState: LaneState, laneName: ScraperLane): void {
+    const effectiveGlobalLimit = this.enabled
+      ? laneState.globalLimit
+      : SAFETY_CAP_WHEN_DISABLED[laneName];
+
+    let progressed = true;
     while (progressed) {
       progressed = false;
-      if (this.activeGlobal >= this.globalLimit) return;
+      if (laneState.activeGlobal >= effectiveGlobalLimit) return;
 
-      for (const provider of providers) {
-        if (this.activeGlobal >= this.globalLimit) return;
-        const queue = this.getQueue(provider);
-        if (!queue.length) continue;
-        const active = this.activeByProvider.get(provider) ?? 0;
-        const limit = this.getProviderLimit(provider);
-        if (active >= limit) continue;
+      for (let offset = 0; offset < ALL_PROVIDERS.length; offset += 1) {
+        if (laneState.activeGlobal >= effectiveGlobalLimit) return;
+
+        const index = (laneState.cursor + offset) % ALL_PROVIDERS.length;
+        const provider = ALL_PROVIDERS[index];
+        const queue = laneState.getQueue(provider);
+        if (queue.length === 0) continue;
+
+        if (this.enabled) {
+          const active = laneState.activeByProvider.get(provider) ?? 0;
+          if (active >= laneState.getProviderLimit(provider)) continue;
+        }
 
         const task = this.shiftNextTask(queue);
         if (!task) continue;
-        if (task.signal?.aborted) {
-          task.reject(new Error('Request aborted'));
+
+        // Always advance cursor and set progressed = true so aborted/settled tasks never stall the drain loop.
+        laneState.cursor = (index + 1) % ALL_PROVIDERS.length;
+        progressed = true;
+
+        if (task.settled) {
           continue;
         }
 
-        this.startTask(task);
-        progressed = true;
-        if (this.activeGlobal >= this.globalLimit) return;
+        if (task.signal?.aborted) {
+          task.settled = true;
+          if (task.waitTimer) clearTimeout(task.waitTimer);
+          if (task.abortHandler) {
+            task.signal.removeEventListener('abort', task.abortHandler);
+          }
+          task.reject(new ScraperError('ABORTED', 'Request aborted', { provider: task.provider }));
+          continue;
+        }
+
+        this.startTask(laneState, task);
       }
     }
   }
 
-  private startTask(task: QueueTask<unknown>) {
+  private startTask(laneState: LaneState, task: QueueTask<unknown>): void {
     task.started = true;
+    task.settled = true;
+    if (task.waitTimer) {
+      clearTimeout(task.waitTimer);
+      task.waitTimer = undefined;
+    }
     if (task.signal && task.abortHandler) {
       task.signal.removeEventListener('abort', task.abortHandler);
     }
-    const queueWaitMs = Math.max(0, Date.now() - task.enqueuedAt);
+
+    const queueWaitMs = Math.max(0, performance.now() - task.enqueuedPerf);
     perfMonitor.record({
       category: 'queue',
       name: 'scraper.queue.wait',
@@ -287,12 +394,16 @@ class ScraperQueue {
       durationMs: queueWaitMs,
     });
 
-    this.activeGlobal += 1;
-    const active = this.activeByProvider.get(task.provider) ?? 0;
-    this.activeByProvider.set(task.provider, active + 1);
-    const startedAt = Date.now();
+    laneState.activeGlobal += 1;
+    laneState.activeByProvider.set(
+      task.provider,
+      (laneState.activeByProvider.get(task.provider) ?? 0) + 1,
+    );
+
+    const execStart = performance.now();
     let failed = false;
     let errorMessage: string | undefined;
+    let errorCode: string | undefined;
 
     Promise.resolve()
       .then(() => task.run())
@@ -300,6 +411,7 @@ class ScraperQueue {
       .catch((error) => {
         failed = true;
         errorMessage = error instanceof Error ? error.message : String(error);
+        errorCode = error instanceof ScraperError ? error.code : undefined;
         task.reject(error);
       })
       .finally(() => {
@@ -310,12 +422,14 @@ class ScraperQueue {
           operation: task.operation,
           requestId: task.id,
           ok: !failed,
-          durationMs: Date.now() - startedAt,
+          durationMs: Math.max(0, performance.now() - execStart),
+          errorCode,
           message: failed ? errorMessage : undefined,
         });
-        this.activeGlobal = Math.max(0, this.activeGlobal - 1);
-        const current = this.activeByProvider.get(task.provider) ?? 1;
-        this.activeByProvider.set(task.provider, Math.max(0, current - 1));
+
+        laneState.activeGlobal = Math.max(0, laneState.activeGlobal - 1);
+        const current = laneState.activeByProvider.get(task.provider) ?? 1;
+        laneState.activeByProvider.set(task.provider, Math.max(0, current - 1));
         this.scheduleDrain();
       });
   }

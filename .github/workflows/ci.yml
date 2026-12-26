@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-js:
+    name: Typecheck, Test & Build (JS/TS)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Run workspace tests
+        run: pnpm test
+
+      - name: Run tooling tests
+        run: node --test scripts/build-sidecar.test.ts scripts/bump-packaging.test.ts
+
+      - name: Build frontend
+        run: pnpm build:app
+
+      - name: Verify frontend bundle isolation
+        run: |
+          if grep -rnE "puppeteer|@manverse/scrapers|cheerio" app/dist/ app/package.json; then
+            echo "ERROR: server-only scraper/browser dependency leaked into app"
+            exit 1
+          fi
+          echo "Bundle isolation check passed."
+
+      - name: Verify shell script syntax
+        run: |
+          bash -n \
+            scripts/setup-desktop-deps.sh \
+            scripts/publish-linux-repos.sh \
+            packaging/install/install.sh \
+            scripts/release-all.sh \
+            scripts/release-aur.sh \
+            scripts/release-checklist.sh
+
+  verify-rust:
+    name: Rust / Tauri Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            ext: ''
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: '.exe'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libdbus-1-dev \
+            pkg-config \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Create stub frontend dist and sidecar binary
+        shell: bash
+        run: |
+          mkdir -p app/dist src-tauri/binaries
+          printf '<!doctype html><html><body>stub</body></html>\n' > app/dist/index.html
+          stub="src-tauri/binaries/manverse-api-${{ matrix.target }}${{ matrix.ext }}"
+          : > "$stub"
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then
+            chmod +x "$stub"
+          fi
+
+      - name: Run cargo test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  verify-sidecar-and-docker:
+    name: Sidecar Smoke Check & Docker Build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Setup Bun (sidecar compiler)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.2.15'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Compile baseline sidecar and run /health smoke check
+        run: node ./scripts/build-sidecar.ts
+
+      - name: Build Docker image
+        run: docker build -t manverse:ci .

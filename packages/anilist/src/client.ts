@@ -1,5 +1,5 @@
 import { GraphQLClient, ClientError } from 'graphql-request';
-import { AniListAuth, type AuthOptions } from './auth.js';
+import { AniListAuth, type AuthOptions } from './auth.ts';
 import type {
   AuthToken,
   AniListUser,
@@ -11,7 +11,7 @@ import type {
   AniListUserStats,
   AniListActivity,
   AniListNotification,
-} from './types.js';
+} from './types.ts';
 import {
   AniListAuthError,
   AniListError,
@@ -24,12 +24,12 @@ import {
   AniListUserStatsSchema,
   AniListActivitySchema,
   AniListNotificationSchema,
-} from './types.js';
-import { anilistConfig } from './config/anilist.config.js';
-import { RateLimiter } from './utils/rate-limiter.js';
-import { retryWithBackoff } from './utils/retry.js';
-import * as queries from './graphql/queries.js';
-import * as mutations from './graphql/mutations.js';
+} from './types.ts';
+import { anilistConfig } from './config/anilist.config.ts';
+import { RateLimiter } from './utils/rate-limiter.ts';
+import { retryWithBackoff } from './utils/retry.ts';
+import * as queries from './graphql/queries.ts';
+import * as mutations from './graphql/mutations.ts';
 
 /**
  * Main AniList API client interface
@@ -97,7 +97,7 @@ export interface IAniListClient {
 
   // Favorites (authenticated only)
   toggleFavorite(mangaId: number): Promise<boolean>;
-  getFavorites(): Promise<AniListManga[]>;
+  getFavorites(userId?: number): Promise<AniListManga[]>;
 }
 
 interface AniListClientConfig {
@@ -106,6 +106,16 @@ interface AniListClientConfig {
   token?: AuthToken;
   enableRateLimit?: boolean;
   rateLimiter?: RateLimiter;
+}
+
+const ANILIST_REQUEST_TIMEOUT_MS = 15_000;
+
+function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const timeoutSignal = AbortSignal.timeout(ANILIST_REQUEST_TIMEOUT_MS);
+  const signal = init?.signal
+    ? AbortSignal.any([init.signal, timeoutSignal])
+    : timeoutSignal;
+  return fetch(input, { ...init, signal });
 }
 
 /**
@@ -121,6 +131,7 @@ export class AniListClient implements IAniListClient {
 
   private constructor(config: AniListClientConfig) {
     this.graphql = new GraphQLClient(anilistConfig.apiUrl, {
+      fetch: fetchWithTimeout,
       headers: config.token
         ? {
             Authorization: `Bearer ${config.token.accessToken}`,
@@ -183,6 +194,7 @@ export class AniListClient implements IAniListClient {
   setToken(token: AuthToken): void {
     this.token = token;
     this.graphql = new GraphQLClient(anilistConfig.apiUrl, {
+      fetch: fetchWithTimeout,
       headers: {
         Authorization: `Bearer ${token.accessToken}`,
       },
@@ -280,9 +292,14 @@ export class AniListClient implements IAniListClient {
       queries.GET_NOTIFICATIONS,
     );
 
-    return response.Page.notifications.map((notification) =>
-      AniListNotificationSchema.parse(notification),
-    );
+    const parsed: AniListNotification[] = [];
+    for (const notification of response.Page.notifications ?? []) {
+      const result = AniListNotificationSchema.safeParse(notification);
+      if (result.success) {
+        parsed.push(result.data);
+      }
+    }
+    return parsed;
   }
 
   /**
@@ -431,7 +448,7 @@ export class AniListClient implements IAniListClient {
 
     const response = await this.request<{ SaveMediaListEntry: unknown }>(
       mutations.SAVE_MEDIA_LIST_ENTRY,
-      input,
+      { ...input },
     );
 
     return MediaListEntrySchema.parse(response.SaveMediaListEntry);
@@ -467,14 +484,14 @@ export class AniListClient implements IAniListClient {
   /**
    * Get user's favorite manga
    */
-  async getFavorites(): Promise<AniListManga[]> {
+  async getFavorites(userId?: number): Promise<AniListManga[]> {
     this.requireAuth();
 
-    const user = await this.getCurrentUser();
+    const targetUserId = userId ?? (await this.getCurrentUser()).id;
 
     const response = await this.request<{ User: { favourites: { manga: { nodes: unknown[] } } } }>(
       queries.GET_FAVORITES,
-      { userId: user.id },
+      { userId: targetUserId },
     );
 
     return response.User.favourites.manga.nodes.map((node) => AniListMangaSchema.parse(node));

@@ -1,14 +1,17 @@
-import { AniListService } from './anilist-service.ts';
-import { ScraperService } from './scraper-service.ts';
 import { Providers } from '@manverse/core';
+import { AniListService, anilistService } from './anilist-service.ts';
+import { ScraperService } from './scraper-service.ts';
 
 export type MangaSource = 'anilist' | 'asura' | 'toonily' | 'mangagg' | 'mangafire' | 'both';
 
 export class MangaService {
-  constructor(
-    private anilist = new AniListService(),
-    private scraper = new ScraperService(),
-  ) {}
+  private anilist: AniListService;
+  private scraper: ScraperService;
+
+  constructor(anilist: AniListService = anilistService, scraper: ScraperService = new ScraperService()) {
+    this.anilist = anilist;
+    this.scraper = scraper;
+  }
 
   async search(
     query: string,

@@ -1,88 +1,101 @@
-# Self-hosting Quick Start (LAN)
+# Self-Hosting Quick Start (LAN & Docker)
 
-Use this if you want to open ManVerse on a phone or tablet while the API runs on your main
-machine. This assumes both devices are on the same Wi-Fi or hotspot.
+Use this guide when you want to open ManVerse on a phone, tablet, or another computer on your home network (or run it headlessly on a server).
 
-If you are not sure what any step does, read `Self-hosting-guide.md` first.
-That guide also explains how to use a stable `.local` hostname on every OS.
+For OS-specific firewall, mDNS (`.local`), and startup service instructions, see [Self-hosting-guide.md](../Self-hosting-guide.md).
 
-## Desktop app quick start (AppImage / Electron)
+---
 
-If you are using the desktop app, you do not need to set up Bun or env files.
+## Option 1 — Desktop App (Tauri v2) LAN Access
 
-1) Open Settings -> Self-hosting -> LAN Access.
-2) Choose an advertised host (LAN IP or `.local`) and enable LAN access.
-3) Copy the LAN UI URL to your phone/tablet and open it in a browser.
-4) In AniList developer settings, set the redirect URL to:
-   - `http://YOUR_HOST_IP:3001/api/auth/anilist/callback`
-   (Use the LAN host; the desktop app uses the LAN host while LAN access is enabled.)
-5) Sign in on the desktop app and other devices using the LAN UI URL.
+No terminal setup or env files required:
 
-Note: Only the host device can update AniList credentials or the redirect URL. If a phone/tablet
-is blocked at login, ask the host to update the AniList redirect URL in Settings.
+1. Open **Settings → Self-hosting → LAN Access**.
+2. Choose your advertised host (LAN IP, `.local`, `host:port`, or custom `https://` URL) and toggle **LAN Access** on (saved across restarts).
+3. Copy the single **LAN URL** (the desktop sidecar serves both the UI and API on the same port).
+4. In AniList developer settings (`https://anilist.co/settings/developer`), set the redirect URL to:
+   ```text
+   http://<YOUR_HOST_IP>:<PORT>/api/auth/anilist/callback
+   ```
+5. Open the LAN URL on your phone or tablet.
 
-If you want a headless or server setup instead, follow the steps below.
+Only the host device can change AniList credentials or the redirect URL.
 
-## What you need
+---
 
-- A host machine that stays on.
-- The host and phone on the same network.
-- Bun installed on the host.
+## Option 2 — Docker Compose (Recommended for Headless Servers)
 
-## Steps (run on the host machine)
-
-1) Install dependencies:
+Requires Docker and Docker Compose. Serves both UI and API on a single port (`3001`) with persistent storage mounted at `/data`.
 
 ```bash
-bun install
+export JWT_SECRET="$(openssl rand -hex 32)"
+docker compose up -d --build
 ```
 
-2) Create `api/.env`:
+Open `http://<YOUR_HOST_IP>:3001` from any device on your network.
+
+Verify health:
 
 ```bash
-PORT=3001
-FRONTEND_URL=http://YOUR_HOST_IP:3000
-CORS_ORIGIN=http://YOUR_HOST_IP:3000
-JWT_SECRET=change-me
-ANILIST_CLIENT_ID=your_id
-ANILIST_CLIENT_SECRET=your_secret
-ANILIST_REDIRECT_URI=http://YOUR_HOST_IP:3001/api/auth/anilist/callback
+curl http://<YOUR_HOST_IP>:3001/health
 ```
 
-3) Create `app/.env.local`:
+Optional: pass `ANILIST_CLIENT_ID`, `ANILIST_CLIENT_SECRET`, `ANILIST_REDIRECT_URI`, and `MANVERSE_INTERNAL_TOKEN` in a `.env` file alongside `docker-compose.yml`.
+
+---
+
+## Option 3 — Standalone Node.js 22+ Server
+
+Requires **Node.js 22.18+** (for unflagged `.ts` execution) and **pnpm 12+**.
+
+### Single-port production mode (recommended)
 
 ```bash
-VITE_API_URL=http://YOUR_HOST_IP:3001
-VITE_ALLOWED_HOSTS=YOUR_HOST_IP,YOUR_HOST_NAME
+pnpm install
+pnpm build:app
+NODE_ENV=production \
+  MANVERSE_API_HOST=0.0.0.0 \
+  PORT=3001 \
+  JWT_SECRET="$(openssl rand -hex 32)" \
+  MANVERSE_SERVE_UI=true \
+  MANVERSE_UI_DIR=./app/dist \
+  pnpm --filter @manverse/api start
 ```
 
-You can replace `YOUR_HOST_IP` with `yourname.local` if you set up a `.local` hostname.
+Open `http://<YOUR_HOST_IP>:3001`.
 
-4) Start the API:
+### Two-port development mode (hot reload)
 
-```bash
-bun run dev:api
-```
+1. Generate `api/.env`:
+   ```bash
+   pnpm install
+   pnpm setup
+   ```
+2. Update `api/.env` for your LAN IP:
+   ```bash
+   PORT=3001
+   MANVERSE_API_HOST=0.0.0.0
+   FRONTEND_URL=http://<YOUR_HOST_IP>:3000
+   CORS_ORIGIN=http://<YOUR_HOST_IP>:3000
+   ANILIST_REDIRECT_URI=http://<YOUR_HOST_IP>:3001/api/auth/anilist/callback
+   ```
+3. Create `app/.env.local`:
+   ```bash
+   VITE_API_URL=http://<YOUR_HOST_IP>:3001
+   VITE_ALLOWED_HOSTS=<YOUR_HOST_IP>,<YOUR_HOST_NAME>
+   ```
+4. Run both servers in separate terminals:
+   ```bash
+   pnpm dev:api
+   pnpm dev:app -- --host 0.0.0.0 --port 3000
+   ```
+5. Open `http://<YOUR_HOST_IP>:3000` on your phone.
 
-5) Start the UI:
-
-```bash
-bun run dev:app -- --host 0.0.0.0 --port 3000
-```
-
-6) On your phone, open:
-
-```
-http://YOUR_HOST_IP:3000
-```
-
-## Quick verification
-
-- UI loads on phone: `http://YOUR_HOST_IP:3000`
-- API health check: `http://YOUR_HOST_IP:3001/health`
+---
 
 ## Need more detail?
 
-- Full guide: `Self-hosting-guide.md`
-- Production setup: `docs/self-hosting-production.md`
-- Troubleshooting: `docs/self-hosting-troubleshooting.md`
+- Full guide: [Self-hosting-guide.md](../Self-hosting-guide.md)
+- Production & reverse proxies: [self-hosting-production.md](self-hosting-production.md)
+- Troubleshooting: [self-hosting-troubleshooting.md](self-hosting-troubleshooting.md)
+- All env vars: [configuration.md](configuration.md)

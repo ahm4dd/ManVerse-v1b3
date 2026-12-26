@@ -1,0 +1,47 @@
+services:
+  manverse:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: manverse:latest
+    container_name: manverse
+    restart: unless-stopped
+    ports:
+      - "${MANVERSE_PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      MANVERSE_API_HOST: "0.0.0.0"
+      MANVERSE_SERVE_UI: "true"
+      MANVERSE_UI_DIR: "/app/app/dist"
+      MANVERSE_DATA_DIR: "/data"
+      MANVERSE_CONFIG_DIR: "/data/config"
+      MANVERSE_CACHE_DIR: "/data/cache"
+      MANVERSE_LOG_DIR: "/data/logs"
+      MANVERSE_DOWNLOAD_PATH: "/data/downloads"
+      MANVERSE_DB_PATH: "/data/data.db"
+      # Required: generate with `openssl rand -hex 32`
+      JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET in your .env or shell before running}"
+      # Optional: protect admin endpoints (/api/scraper/*, /api/perf/*, /api/auth/anilist/credentials)
+      MANVERSE_INTERNAL_TOKEN: "${MANVERSE_INTERNAL_TOKEN:-}"
+      # Optional: AniList OAuth credentials
+      ANILIST_CLIENT_ID: "${ANILIST_CLIENT_ID:-}"
+      ANILIST_CLIENT_SECRET: "${ANILIST_CLIENT_SECRET:-}"
+      ANILIST_REDIRECT_URI: "${ANILIST_REDIRECT_URI:-}"
+      # Page solver plug-in, "flaresolverr" unless set (docs/solver-plugins.md)
+      MANVERSE_SOLVER: "${MANVERSE_SOLVER:-}"
+      MANVERSE_SOLVER_URL: "${MANVERSE_SOLVER_URL:-}"
+      # Optional: comma-separated allowed origins when serving behind a domain
+      MANVERSE_LAN_ENABLED: "${MANVERSE_LAN_ENABLED:-true}"
+      FRONTEND_URL: "${FRONTEND_URL:-}"
+      FRONTEND_AUTH_PATH: "${FRONTEND_AUTH_PATH:-}"
+      CORS_ORIGIN: "${CORS_ORIGIN:-}"
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-}"
+      ENABLE_API_DOCS: "${ENABLE_API_DOCS:-false}"
+      MANVERSE_SETTINGS_TOKEN: "${MANVERSE_SETTINGS_TOKEN:-}"
+    volumes:
+      - manverse_data:/data
+
+volumes:
+  manverse_data:

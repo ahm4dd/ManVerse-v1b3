@@ -116,10 +116,10 @@ const AniListRedirectModal: React.FC<AniListRedirectModalProps> = ({
       }}
     >
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-lg sm:max-w-xl max-h-[92dvh] bg-surface border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+      <div className="sheet relative flex w-full max-w-lg sm:max-w-xl max-h-[92dvh] flex-col overflow-hidden">
         <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-white/10">
           <div>
-            <p className="text-[11px] uppercase tracking-[0.2em] text-gray-500">
+            <p className="text-[11px]  text-gray-500">
               AniList login
             </p>
             <h2 className="text-xl font-bold text-white">{title}</h2>
@@ -135,7 +135,7 @@ const AniListRedirectModal: React.FC<AniListRedirectModalProps> = ({
         <div className="px-5 sm:px-6 py-5 sm:py-6 space-y-4 overflow-y-auto flex-1 min-h-0">
           <p className="text-sm text-gray-300">{description}</p>
 
-          <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3">
+          <div className="card !rounded-2xl px-4 py-3">
             <div className="text-xs font-semibold uppercase tracking-wide text-gray-400">
               Expected redirect URL
             </div>
@@ -165,7 +165,7 @@ const AniListRedirectModal: React.FC<AniListRedirectModalProps> = ({
                 }
               }}
               disabled={!canSaveRedirect || saveState === 'saving'}
-              className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-white placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-primary/60 disabled:opacity-60"
+              className="field w-full"
               placeholder={expectedRedirectUri}
             />
             <div className="flex flex-wrap gap-2 text-xs text-gray-400">
@@ -220,7 +220,7 @@ const AniListRedirectModal: React.FC<AniListRedirectModalProps> = ({
               href="https://anilist.co/settings/developer"
               target="_blank"
               rel="noreferrer"
-              className="flex-1 text-center px-4 py-2 rounded-lg text-xs font-semibold bg-white/5 text-gray-200 border border-white/10 hover:bg-white/10 transition"
+              className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs flex-1 text-center"
             >
               Open AniList developer settings
             </a>
@@ -250,7 +250,7 @@ const AniListRedirectModal: React.FC<AniListRedirectModalProps> = ({
         <div className="px-5 sm:px-6 py-4 border-t border-white/10 flex items-center justify-end">
           <button
             onClick={onConfirm}
-            className="px-5 py-2 rounded-lg bg-primary text-black text-xs font-bold shadow-lg shadow-primary/30 hover:brightness-110 transition"
+            className="btn btn-primary min-h-0 h-9 px-3.5 text-xs"
           >
             I updated it
           </button>

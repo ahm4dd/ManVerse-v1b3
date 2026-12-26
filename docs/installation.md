@@ -1,10 +1,12 @@
-# Desktop installation
+# Desktop & Self-Hosted Installation
 
-This page covers recommended installers and system dependencies for Linux and WSL.
+This page covers official installers, package managers, and system dependencies for Windows, macOS, Linux, WSL, and self-hosted deployments.
+
+> **End users do not need build tools or `-dev` packages.** Packaged installers (`.deb`, `.rpm`, `.exe`, `.msi`, `.dmg`) declare or bundle all runtime libraries automatically. Only contributors compiling from source need `pnpm setup:desktop`.
 
 ## Windows
 
-Recommended (one command):
+Recommended (Winget):
 
 ```powershell
 winget install --id Ahm4dd.ManVerse
@@ -17,15 +19,23 @@ scoop bucket add manverse https://github.com/ahm4dd/scoop-manverse
 scoop install manverse
 ```
 
-Manual:
-- Download the `ManVerse-Setup.exe` installer from Releases.
-- Run the installer and launch ManVerse.
+Manual installers from GitHub Releases:
+- NSIS installer: `ManVerse_<version>_x64-setup.exe`
+- MSI installer: `ManVerse_<version>_x64_en-US.msi`
 
-Auto updates are handled in app on Windows.
+In-app updates are supported on Windows via signed `latest.json` artifacts.
+
+## macOS
+
+Manual installers from GitHub Releases:
+- Apple Silicon (arm64): `ManVerse_<version>_aarch64.dmg`
+- Intel (x64): `ManVerse_<version>_x64.dmg`
+
+Open the `.dmg` and drag **ManVerse** into **Applications**. In-app updates are supported on macOS.
 
 ## Linux
 
-Packages are currently x86_64 only.
+Packages are currently built for `x86_64` (`amd64`).
 
 ### Debian/Ubuntu (apt repo)
 
@@ -39,7 +49,7 @@ Manual repo setup:
 
 ```bash
 sudo install -d -m 0755 /usr/share/keyrings
-curl -fsSL https://ahm4dd.github.io/ManVerse/public.key | sudo gpg --dearmor -o /usr/share/keyrings/manverse.gpg
+curl -fsSL https://ahm4dd.github.io/ManVerse/public.key | sudo gpg --dearmor --yes -o /usr/share/keyrings/manverse.gpg
 
 echo "deb [arch=amd64 signed-by=/usr/share/keyrings/manverse.gpg] https://ahm4dd.github.io/ManVerse/deb stable main" | \
   sudo tee /etc/apt/sources.list.d/manverse.list > /dev/null
@@ -50,17 +60,19 @@ sudo apt install manverse
 
 ### Fedora/RHEL (dnf repo)
 
-One-line install (after the GitHub Pages repo is published):
+One-line install (supports both `dnf4` and Fedora 41+ `dnf5`):
 
 ```bash
 curl -fsSL https://ahm4dd.github.io/ManVerse/install.sh | sudo bash
 ```
 
+Manual repo setup:
+
 ```bash
 sudo tee /etc/yum.repos.d/manverse.repo > /dev/null <<'REPO'
 [manverse]
 name=ManVerse
-baseurl=https://ahm4dd.github.io/ManVerse/rpm/
+baseurl=https://ahm4dd.github.io/ManVerse/rpm
 enabled=1
 gpgcheck=0
 repo_gpgcheck=1
@@ -70,83 +82,65 @@ REPO
 sudo dnf install manverse
 ```
 
+Individual RPMs are not separately `rpmsign`'d; repository metadata is GPG-verified via `repomd.xml.asc` (`repo_gpgcheck=1`).
+
 ### Arch/Manjaro (AUR)
 
 ```bash
 yay -S manverse-bin
 ```
 
-The AUR package uses the AppImage. If it fails with FUSE errors, install:
-
-```bash
-sudo pacman -S fuse2
-```
+`manverse-bin` extracts the native Tauri binary and desktop files directly from the official `ManVerse_<version>_amd64.deb` release (no AppImage FUSE wrapper required).
 
 ### Manual installers
 
-- **Debian/Ubuntu**: use the `.deb` package (installs dependencies for you).
-- **Fedora/RHEL**: use the `.rpm` package (installs dependencies for you).
-- **AppImage**: portable, but relies on system libraries (see below).
+- **Debian/Ubuntu (`.deb`):** automatically installs system dependencies.
+  ```bash
+  sudo apt install ./ManVerse_<version>_amd64.deb
+  ```
+- **Fedora/RHEL (`.rpm`):** automatically installs system dependencies.
+  ```bash
+  sudo dnf install ./ManVerse-<version>-1.x86_64.rpm
+  ```
+- **AppImage (portable):**
+  ```bash
+  chmod +x ManVerse_<version>_amd64.AppImage
+  ./ManVerse_<version>_amd64.AppImage
+  ```
 
-Install the `.deb` directly:
+If you use the AppImage on a minimal Linux install, ensure Tauri WebKitGTK 4.1 runtime libraries are installed:
 
 ```bash
-sudo apt install ./manverse_*_amd64.deb
+# Ubuntu 24.04+ / Debian
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 libayatana-appindicator3-1 librsvg2-2
+
+# Older Ubuntu/Debian (pre-t64 transition)
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librsvg2-2
 ```
 
-Install the `.rpm` directly:
+If FUSE is unavailable (for example in some WSL or container environments), run:
 
 ```bash
-sudo dnf install ./ManVerse-*.rpm
-```
-
-If you use the AppImage, install dependencies first:
-
-```bash
-# Debian/Ubuntu
-sudo apt install \
-  libnss3 libglib2.0-0 libnotify4 libatk1.0-0 libatk-bridge2.0-0 \
-  libatspi2.0-0 libgtk-3-0 libx11-6 libxcb1 libx11-xcb1 \
-  libxcomposite1 libxdamage1 libxrandr2 libxrender1 libxi6 \
-  libxtst6 libgbm1 libxkbcommon0 libxss1 libdrm2 libuuid1 \
-  libxfixes3 libxext6 libxcb-dri3-0 libxshmfence1
-```
-
-AppImage also needs FUSE on some distros:
-
-```bash
-sudo apt install libfuse2
-```
-
-If FUSE is unavailable (some WSL setups), you can run:
-
-```bash
-APPIMAGE_EXTRACT_AND_RUN=1 ./ManVerse.AppImage
-```
-
-Ubuntu 24.04+ may use `libasound2t64` instead of `libasound2`:
-
-```bash
-sudo apt install libasound2t64
-```
-
-Older Ubuntu and Debian releases use:
-
-```bash
-sudo apt install libasound2
+APPIMAGE_EXTRACT_AND_RUN=1 ./ManVerse_<version>_amd64.AppImage
 ```
 
 ### WSL (Windows Subsystem for Linux)
 
-WSL desktop builds require WSLg (GUI support). If you are on WSL without GUI,
-use the web/server setup instead.
+WSL desktop builds require WSLg (GUI support). If you run WSL without GUI support, use the Docker or standalone Node.js 22+ server mode below instead.
 
-Recommended:
-- Ubuntu WSL + WSLg
-- Install the same Linux dependencies as above
+## Docker & Standalone Server
+
+You can run ManVerse headlessly on any Linux/macOS/Windows host without installing the desktop shell:
+
+```bash
+# Docker Compose (serves UI + API on port 3001)
+JWT_SECRET="$(openssl rand -hex 32)" docker compose up -d
+```
+
+See [self-hosting-quick-start.md](self-hosting-quick-start.md) and [self-hosting-production.md](self-hosting-production.md) for full details.
 
 ## Updates
 
-- **Windows**: in app updates.
-- **apt/dnf**: update via your package manager.
-- **AppImage**: in app updates.
+- **Windows & macOS:** automatic in-app updates via signed `latest.json`.
+- **Linux AppImage:** in-app updates are enabled when `$APPIMAGE` is set and writable by the current user.
+- **apt / dnf / AUR:** ManVerse detects package-manager installs, reports `managed` status in Settings, and skips background downloads so updates arrive cleanly through your OS package manager.

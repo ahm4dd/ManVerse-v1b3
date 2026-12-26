@@ -1,11 +1,11 @@
-export const downloadUserAgent =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+import { defaultBrowserConfig } from '@manverse/core';
+
 export const defaultConcurrentDownloads = 5;
-export const timeoutPerImageDownload = 30000; // 30s timeout per image
+export const downloadUserAgent = defaultBrowserConfig.userAgent as string;
+export const timeoutPerImageDownload = 30_000;
+export const defaultDownloadRetries = 3;
 
 export const PDFDownloaderConstants = {
-  TEMP_DIR_NAME: '.temp',
-  TEMP_ID_LENGTH: 7,
+  TEMP_DIR_PREFIX: 'manverse-pdf-',
   PDF_EXTENSION: '.pdf',
-  CLEANUP_QUIET: true,
 };

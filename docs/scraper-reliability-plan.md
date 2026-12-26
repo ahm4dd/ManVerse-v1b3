@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Superseded**: This legacy roadmap has been superseded by [`docs/scraping-standards.md`](scraping-standards.md) and [`docs/revamp-roadmap.md`](revamp-roadmap.md) as part of the ManVerse v3 architectural revamp. Content below is preserved for historical context only.
+
 # Scraper Reliability Roadmap
 
 Goal: improve scraper reliability, observability, and UX without slowing the app.

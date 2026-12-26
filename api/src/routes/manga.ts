@@ -5,13 +5,19 @@ import type { HonoEnv } from '../types/api.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import { ScraperService } from '../services/scraper-service.ts';
 import { scraperLogger, type ScraperOperation } from '../services/scraper-logger.ts';
-import { Providers } from '@manverse/core';
-import { asuraScansConfig, mangaggConfig, mangafireConfig, toonilyConfig } from '@manverse/scrapers';
 import {
+  ProviderMetadata,
+  Providers,
+  isAllowedProviderUrl,
+  isHostAllowed,
+  type ProviderType,
+} from '@manverse/core';
+import { ScraperError } from '@manverse/scrapers';
+import {
+  ensureFallbackProviderManga,
   getActiveMapping,
   getActiveMappingByProviderId,
   getAnilistMangaById,
-  getDatabase,
   getProviderMangaById,
   getProviderMangaByProviderId,
   listProviderMappings,
@@ -21,13 +27,13 @@ import {
 } from '@manverse/database';
 import { ApiErrorSchema, ApiSuccessUnknownSchema } from '../openapi/schemas.ts';
 import { openApiHook } from '../openapi/hook.ts';
-import { AniListService } from '../services/anilist-service.ts';
+import { anilistService } from '../services/anilist-service.ts';
 import { mapMediaToDb } from '../services/library-mapper.ts';
+import { booleanQuerySchema, positiveIntParamSchema } from '../utils/validation.ts';
 
 const manga = new OpenAPIHono<HonoEnv>({ defaultHook: openApiHook });
 const service = new MangaService();
 const scraper = new ScraperService();
-const anilistService = new AniListService();
 
 const errorResponse = {
   description: 'Error',
@@ -47,13 +53,13 @@ const searchSchema = z.object({
   genre: z.string().optional(),
   country: z.string().optional(),
   sort: z.string().optional(),
-  refresh: z.coerce.boolean().optional(),
+  refresh: booleanQuerySchema.optional(),
 });
 
 const providerDetailsSchema = z.object({
   provider: z.string().optional(),
   id: z.string().min(1),
-  refresh: z.coerce.boolean().optional(),
+  refresh: booleanQuerySchema.optional(),
 });
 
 const providerMappingSchema = z.object({
@@ -64,13 +70,13 @@ const providerMappingSchema = z.object({
 const providerChaptersSchema = z.object({
   provider: z.string().optional(),
   providerId: z.string().optional(),
-  refresh: z.coerce.boolean().optional(),
+  refresh: booleanQuerySchema.optional(),
 });
 
 const providerMapSchema = z.object({
   provider: z.string().optional(),
   providerId: z.string().optional(),
-  providerMangaId: z.number().optional(),
+  providerMangaId: z.number().int().positive().optional(),
   title: z.string().optional(),
   image: z.string().optional(),
   status: z.string().optional(),
@@ -131,13 +137,19 @@ function normalizeProviderId(provider: string, providerId: string): string {
     }
 
     const cleaned = trimmed.replace(/^\/+/, '');
+    if (cleaned.startsWith('asurascans.com/') || cleaned.startsWith('www.asurascans.com/')) {
+      return `https://${cleaned}`.replace(/\/+$/, '');
+    }
     if (cleaned.startsWith('asuracomic.net/')) {
       return `https://${cleaned}`.replace(/\/+$/, '');
+    }
+    if (cleaned.startsWith('comics/')) {
+      return `https://asurascans.com/${cleaned}`.replace(/\/+$/, '');
     }
     if (cleaned.startsWith('series/')) {
       return `https://asuracomic.net/${cleaned}`.replace(/\/+$/, '');
     }
-    return `https://asuracomic.net/series/${cleaned}`.replace(/\/+$/, '');
+    return `https://asurascans.com/comics/${cleaned}`.replace(/\/+$/, '');
   }
 
   if (provider === Providers.Toonily) {
@@ -186,14 +198,23 @@ function normalizeProviderId(provider: string, providerId: string): string {
     if (/^https?:\/\//i.test(trimmed)) {
       try {
         const url = new URL(trimmed);
-        if (url.hostname.endsWith('mangafire.to') && url.pathname.startsWith('/read/')) {
+        if (
+          isHostAllowed(url.hostname, ProviderMetadata[Providers.MangaFire].allowedHosts) &&
+          url.pathname.startsWith('/title/')
+        ) {
+          return `${url.origin}${url.pathname.replace(/\/chapter\/.*$/, '')}`.replace(/\/+$/, '');
+        }
+        if (
+          isHostAllowed(url.hostname, ProviderMetadata[Providers.MangaFire].allowedHosts) &&
+          url.pathname.startsWith('/read/')
+        ) {
           const parts = url.pathname.split('/').filter(Boolean);
           if (parts[1]) {
             return `https://mangafire.to/manga/${parts[1]}`.replace(/\/+$/, '');
           }
         }
       } catch {
-        // Fall through to return trimmed string.
+        // Non-URL input falls through to return trimmed string.
       }
       return trimmed.replace(/\/+$/, '');
     }
@@ -211,10 +232,12 @@ function normalizeProviderId(provider: string, providerId: string): string {
         return `https://mangafire.to/manga/${parts[1]}`.replace(/\/+$/, '');
       }
     }
-    if (cleaned.startsWith('manga/')) {
+    if (cleaned.startsWith('manga/') || cleaned.startsWith('title/')) {
       return `https://mangafire.to/${cleaned}`.replace(/\/+$/, '');
     }
-    return `https://mangafire.to/manga/${cleaned}`.replace(/\/+$/, '');
+    // A dot marks a pre-redesign `name.id` slug; current slugs are `id-name`.
+    const section = cleaned.includes('.') ? 'manga' : 'title';
+    return `https://mangafire.to/${section}/${cleaned}`.replace(/\/+$/, '');
   }
 
   return trimmed;
@@ -230,12 +253,12 @@ function resolveProviderFromSource(source?: string) {
 
 function recordScraperLog(params: {
   requestId?: string;
-  provider: typeof Providers[keyof typeof Providers];
+  provider: ProviderType;
   operation: ScraperOperation;
-  startedAt: number;
+  startedAtPerf: number;
   error?: unknown;
 }) {
-  const durationMs = Math.max(0, Date.now() - params.startedAt);
+  const durationMs = Math.max(0, performance.now() - params.startedAtPerf);
   const ok = !params.error;
   const err = params.error as (Error & { code?: string; status?: number }) | undefined;
   const errorCode = err?.code || (err?.status ? `HTTP_${err.status}` : undefined);
@@ -280,17 +303,8 @@ function parseJsonArray<T>(value?: string | null): T[] {
 }
 
 function getProviderImageReferer(provider: string): string {
-  if (provider === Providers.AsuraScans) {
-    return asuraScansConfig.baseUrl;
-  }
-  if (provider === Providers.Toonily) {
-    return toonilyConfig.baseUrl;
-  }
-  if (provider === Providers.MangaGG) {
-    return mangaggConfig.baseUrl;
-  }
-  if (provider === Providers.MangaFire) {
-    return mangafireConfig.baseUrl;
+  if (Object.values(Providers).includes(provider as ProviderType)) {
+    return ProviderMetadata[provider as ProviderType].referer;
   }
   return '';
 }
@@ -364,7 +378,7 @@ manga.openapi(searchRoute, (c) => {
   const { query, page, source, format, status, genre, country, sort, refresh } = c.req.valid('query');
   const signal = c.req.raw.signal;
   const providerSource = resolveProviderFromSource(source);
-  const startedAt = Date.now();
+  const startedAtPerf = performance.now();
   return service
     .search(query, (source || 'anilist') as MangaSource, {
       sort: normalizeSort(sort),
@@ -372,14 +386,14 @@ manga.openapi(searchRoute, (c) => {
       status: normalizeStatus(status),
       genre: genre && genre !== 'All' ? genre : undefined,
       country: normalizeCountry(country),
-    }, page || 1, { signal, refresh })
+    }, page || 1, { signal, refresh: refresh === true })
     .then((results) => {
       if (providerSource) {
         recordScraperLog({
           requestId: c.get('requestId'),
           provider: providerSource,
           operation: 'search',
-          startedAt,
+          startedAtPerf,
         });
       }
       return jsonSuccess(c, results);
@@ -390,15 +404,26 @@ manga.openapi(searchRoute, (c) => {
           requestId: c.get('requestId'),
           provider: providerSource,
           operation: 'search',
-          startedAt,
+          startedAtPerf,
           error,
         });
+      }
+      if (error instanceof ScraperError) {
+        const statusCode =
+          error.code === 'INVALID_URL'
+            ? 400
+            : error.code === 'RATE_LIMITED'
+              ? 429
+              : error.code === 'UPSTREAM_TIMEOUT'
+                ? 504
+                : 502;
+        return jsonError(c, { code: error.code, message: error.message }, statusCode);
       }
       return jsonError(
         c,
         {
           code: 'MANGA_SEARCH_FAILED',
-          message: error instanceof Error ? error.message : 'Search failed',
+          message: 'Search failed',
         },
         500,
       );
@@ -471,25 +496,42 @@ manga.openapi(providerDetailsRoute, (c) => {
   const { provider, id, refresh } = c.req.valid('query');
   const resolvedProvider = normalizeProvider(provider);
   const normalizedId = normalizeProviderId(resolvedProvider, id);
+  if (!isAllowedProviderUrl(normalizedId, resolvedProvider)) {
+    return jsonError(
+      c,
+      { code: 'INVALID_URL', message: 'Provider URL protocol or host is not allowed' },
+      400,
+    );
+  }
   const signal = c.req.raw.signal;
-  const startedAt = Date.now();
+  const startedAtPerf = performance.now();
 
   return scraper
-    .getSeriesDetails(normalizedId, resolvedProvider, { signal, refresh })
-    .then((details) => {
+    .getSeriesDetailsWithSource(normalizedId, resolvedProvider, {
+      signal,
+      refresh: refresh === true,
+    })
+    .then(({ details, source }) => {
       recordScraperLog({
         requestId: c.get('requestId'),
         provider: resolvedProvider,
         operation: 'details',
-        startedAt,
+        startedAtPerf,
       });
-      let providerRecord = null;
-      try {
-        providerRecord = upsertProviderManga(
-          toProviderInput(resolvedProvider, normalizedId, details),
-        );
-      } catch (error) {
-        console.warn('Failed to persist provider details:', error);
+      let providerRecord =
+        source === 'live'
+          ? null
+          : getProviderMangaByProviderId(resolvedProvider, normalizedId) ||
+            (normalizedId !== id ? getProviderMangaByProviderId(resolvedProvider, id) : null);
+
+      if (source === 'live' || !providerRecord) {
+        try {
+          providerRecord = upsertProviderManga(
+            toProviderInput(resolvedProvider, normalizedId, details),
+          );
+        } catch (error) {
+          console.warn('Failed to persist provider details:', error);
+        }
       }
       return jsonSuccess(c, {
         ...details,
@@ -502,7 +544,7 @@ manga.openapi(providerDetailsRoute, (c) => {
         requestId: c.get('requestId'),
         provider: resolvedProvider,
         operation: 'details',
-        startedAt,
+        startedAtPerf,
         error,
       });
       const fallback =
@@ -511,20 +553,24 @@ manga.openapi(providerDetailsRoute, (c) => {
 
       if (fallback) {
         const hydrated = hydrateProviderDetails(resolvedProvider, fallback);
-        return jsonSuccess(c, {
-          ...hydrated,
-          providerMangaId: fallback.id,
-          providerId: fallback.provider_id,
-        });
+        if (hydrated.chapters.length > 0) {
+          return jsonSuccess(c, {
+            ...hydrated,
+            providerMangaId: fallback.id,
+            providerId: fallback.provider_id,
+          });
+        }
       }
 
+      const statusCode =
+        error instanceof ScraperError && error.code === 'UPSTREAM_TIMEOUT' ? 504 : 502;
       return jsonError(
         c,
         {
           code: 'PROVIDER_DETAILS_FAILED',
           message: error instanceof Error ? error.message : 'Failed to fetch provider details',
         },
-        502,
+        statusCode,
       );
     });
 });
@@ -535,7 +581,7 @@ const mangaDetailsRoute = createRoute({
   tags: ['manga'],
   request: {
     params: z.object({
-      id: z.coerce.number().int(),
+      id: positiveIntParamSchema,
     }),
   },
   responses: {
@@ -567,7 +613,7 @@ const mangaChaptersRoute = createRoute({
   tags: ['manga'],
   request: {
     params: z.object({
-      id: z.coerce.number().int(),
+      id: positiveIntParamSchema,
     }),
     query: providerChaptersSchema,
   },
@@ -590,7 +636,7 @@ manga.openapi(mangaChaptersRoute, (c) => {
   const { id } = c.req.valid('param');
   const resolvedProvider = normalizeProvider(provider);
   const signal = c.req.raw.signal;
-  const startedAt = Date.now();
+  const startedAtPerf = performance.now();
 
   const anilistId = Number(id);
   if (Number.isNaN(anilistId)) {
@@ -608,37 +654,80 @@ manga.openapi(mangaChaptersRoute, (c) => {
     );
   }
 
+  const normalizedProviderId = normalizeProviderId(resolvedProvider, resolvedProviderId);
+  if (!isAllowedProviderUrl(normalizedProviderId, resolvedProvider)) {
+    return jsonError(
+      c,
+      { code: 'INVALID_URL', message: 'Provider URL protocol or host is not allowed' },
+      400,
+    );
+  }
+
   return scraper
-    .getSeriesDetails(normalizeProviderId(resolvedProvider, resolvedProviderId), resolvedProvider, {
+    .getSeriesDetailsWithSource(normalizedProviderId, resolvedProvider, {
       signal,
-      refresh,
+      refresh: refresh === true,
     })
-    .then((details) => {
+    .then(({ details, source }) => {
       recordScraperLog({
         requestId: c.get('requestId'),
         provider: resolvedProvider,
         operation: 'chapters',
-        startedAt,
+        startedAtPerf,
       });
-      const normalizedProviderId = normalizeProviderId(resolvedProvider, resolvedProviderId);
-      upsertProviderManga(toProviderInput(resolvedProvider, normalizedProviderId, details));
-      return jsonSuccess(c, details);
+      let providerRecord =
+        source === 'live'
+          ? null
+          : getProviderMangaByProviderId(resolvedProvider, normalizedProviderId);
+      if (source === 'live' || !providerRecord) {
+        try {
+          providerRecord = upsertProviderManga(
+            toProviderInput(resolvedProvider, normalizedProviderId, details),
+          );
+        } catch (error) {
+          console.warn('Failed to persist provider chapters:', error);
+        }
+      }
+      return jsonSuccess(c, {
+        ...details,
+        providerMangaId: providerRecord?.id ?? null,
+        providerId: normalizedProviderId,
+      });
     })
     .catch((error) => {
       recordScraperLog({
         requestId: c.get('requestId'),
         provider: resolvedProvider,
         operation: 'chapters',
-        startedAt,
+        startedAtPerf,
         error,
       });
+      const fallback =
+        getProviderMangaByProviderId(resolvedProvider, normalizedProviderId) ||
+        (normalizedProviderId !== resolvedProviderId
+          ? getProviderMangaByProviderId(resolvedProvider, resolvedProviderId)
+          : null);
+
+      if (fallback) {
+        const hydrated = hydrateProviderDetails(resolvedProvider, fallback);
+        if (hydrated.chapters.length > 0) {
+          return jsonSuccess(c, {
+            ...hydrated,
+            providerMangaId: fallback.id,
+            providerId: fallback.provider_id,
+          });
+        }
+      }
+
+      const statusCode =
+        error instanceof ScraperError && error.code === 'UPSTREAM_TIMEOUT' ? 504 : 502;
       return jsonError(
         c,
         {
           code: 'CHAPTER_LIST_FAILED',
           message: error instanceof Error ? error.message : 'Failed to fetch chapters',
         },
-        502,
+        statusCode,
       );
     });
 });
@@ -651,7 +740,7 @@ const mangaMapRoute = createRoute({
   security: [{ BearerAuth: [] }],
   request: {
     params: z.object({
-      id: z.coerce.number().int(),
+      id: positiveIntParamSchema,
     }),
     body: {
       content: {
@@ -687,7 +776,7 @@ manga.openapi(mangaMapRoute, async (c) => {
   const resolvedProvider = normalizeProvider(body.provider);
   const rawProviderId = body.providerId?.trim();
   const signal = c.req.raw.signal;
-  const startedAt = Date.now();
+  const startedAtPerf = performance.now();
   const normalizedProviderId = rawProviderId
     ? normalizeProviderId(resolvedProvider, rawProviderId)
     : undefined;
@@ -696,6 +785,14 @@ manga.openapi(mangaMapRoute, async (c) => {
     return jsonError(
       c,
       { code: 'PROVIDER_ID_REQUIRED', message: 'Provider series id is required' },
+      400,
+    );
+  }
+
+  if (normalizedProviderId && !isAllowedProviderUrl(normalizedProviderId, resolvedProvider)) {
+    return jsonError(
+      c,
+      { code: 'INVALID_URL', message: 'Provider URL protocol or host is not allowed' },
       400,
     );
   }
@@ -733,14 +830,14 @@ manga.openapi(mangaMapRoute, async (c) => {
             requestId: c.get('requestId'),
             provider: resolvedProvider,
             operation: 'details',
-            startedAt,
+            startedAtPerf,
           });
         } catch (error) {
           recordScraperLog({
             requestId: c.get('requestId'),
             provider: resolvedProvider,
             operation: 'details',
-            startedAt,
+            startedAtPerf,
             error,
           });
           details = {
@@ -762,18 +859,11 @@ manga.openapi(mangaMapRoute, async (c) => {
     if (normalizedProviderId) {
       try {
         const fallbackTitle = body.title?.trim() || normalizedProviderId;
-        const db = getDatabase();
-        db.prepare(
-          `INSERT OR IGNORE INTO provider_manga (
-            provider,
-            provider_id,
-            title,
-            created_at,
-            updated_at
-          ) VALUES (?, ?, ?, unixepoch(), unixepoch())`,
-        ).run(resolvedProvider, normalizedProviderId, fallbackTitle);
-
-        providerRecord = getProviderMangaByProviderId(resolvedProvider, normalizedProviderId);
+        providerRecord = ensureFallbackProviderManga(
+          resolvedProvider,
+          normalizedProviderId,
+          fallbackTitle,
+        );
       } catch (error) {
         console.warn('Failed to create fallback provider record:', error);
       }
@@ -808,7 +898,7 @@ const providersRoute = createRoute({
   tags: ['manga'],
   request: {
     params: z.object({
-      id: z.coerce.number().int(),
+      id: positiveIntParamSchema,
     }),
   },
   responses: {

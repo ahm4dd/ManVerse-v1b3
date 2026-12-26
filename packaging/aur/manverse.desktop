@@ -5,4 +5,5 @@ Exec=manverse %U
 Terminal=false
 Type=Application
 Icon=manverse
-Categories=Utility;
+Categories=Utility;Viewer;
+MimeType=x-scheme-handler/manverse;

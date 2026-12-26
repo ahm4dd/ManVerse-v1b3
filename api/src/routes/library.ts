@@ -4,9 +4,10 @@ import type { HonoEnv } from '../types/api.ts';
 import { jsonError, jsonSuccess } from '../utils/response.ts';
 import { MediaListStatusSchema, type MediaListStatus } from '@manverse/anilist';
 import { LibraryService } from '../services/library-service.ts';
-import { createHash } from 'node:crypto';
 import { ApiErrorSchema, ApiSuccessUnknownSchema } from '../openapi/schemas.ts';
 import { openApiHook } from '../openapi/hook.ts';
+import { positiveIntParamSchema } from '../utils/validation.ts';
+import { resolveUserKey } from '../utils/user-key.ts';
 
 const library = new OpenAPIHono<HonoEnv>({ defaultHook: openApiHook });
 const service = new LibraryService();
@@ -21,37 +22,20 @@ const errorResponse = {
 };
 
 const addSchema = z.object({
-  mediaId: z.number(),
+  mediaId: z.number().int().positive(),
   status: MediaListStatusSchema,
-  progress: z.number().optional(),
-  score: z.number().optional(),
-  notes: z.string().optional(),
+  progress: z.number().int().min(0).max(100000).optional(),
+  score: z.number().min(0).max(100).optional(),
+  notes: z.string().max(10000).optional(),
 });
 
 const updateSchema = z.object({
   status: MediaListStatusSchema.optional(),
-  score: z.number().optional(),
-  progress: z.number().optional(),
-  notes: z.string().optional(),
+  score: z.number().min(0).max(100).optional(),
+  progress: z.number().int().min(0).max(100000).optional(),
+  notes: z.string().max(10000).optional(),
+  onlyAdvance: z.boolean().optional(),
 });
-
-function resolveUserKey(authHeader: string | undefined, userId: number | null | undefined): string {
-  if (userId !== null && userId !== undefined) {
-    return `anilist:${userId}`;
-  }
-
-  if (!authHeader) {
-    return 'guest:anonymous';
-  }
-
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-  if (!token) {
-    return 'guest:anonymous';
-  }
-
-  const hash = createHash('sha256').update(token).digest('hex');
-  return `guest:${hash}`;
-}
 
 function normalizeStatus(input?: string): MediaListStatus | undefined {
   if (!input) return undefined;
@@ -107,7 +91,7 @@ const listRoute = createRoute({
 library.openapi(listRoute, async (c) => {
   const auth = c.get('auth');
   const { status } = c.req.valid('query');
-  const userKey = resolveUserKey(c.req.header('Authorization'), auth?.id ?? null);
+  const userKey = resolveUserKey(auth);
   const normalizedStatus = normalizeStatus(status);
   const data = await service.list(userKey, normalizedStatus, auth);
   return jsonSuccess(c, data);
@@ -144,7 +128,7 @@ const addRoute = createRoute({
 library.openapi(addRoute, async (c) => {
   const auth = c.get('auth');
   const body = c.req.valid('json');
-  const userKey = resolveUserKey(c.req.header('Authorization'), auth?.id ?? null);
+  const userKey = resolveUserKey(auth);
   const entry = await service.add(userKey, body, auth);
   return jsonSuccess(c, entry, 201);
 });
@@ -157,7 +141,7 @@ const updateRoute = createRoute({
   security: [{ BearerAuth: [] }],
   request: {
     params: z.object({
-      id: z.coerce.number().int(),
+      id: positiveIntParamSchema,
     }),
     body: {
       content: {
@@ -188,7 +172,7 @@ library.openapi(updateRoute, async (c) => {
   }
 
   const body = c.req.valid('json');
-  const userKey = resolveUserKey(c.req.header('Authorization'), auth?.id ?? null);
+  const userKey = resolveUserKey(auth);
   const entry = await service.update(userKey, id, body, auth);
   return jsonSuccess(c, entry);
 });
@@ -201,7 +185,7 @@ const deleteRoute = createRoute({
   security: [{ BearerAuth: [] }],
   request: {
     params: z.object({
-      id: z.coerce.number().int(),
+      id: positiveIntParamSchema,
     }),
   },
   responses: {
@@ -224,7 +208,7 @@ library.openapi(deleteRoute, async (c) => {
     return jsonError(c, { code: 'INVALID_ID', message: 'Media id must be a number' }, 400);
   }
 
-  const userKey = resolveUserKey(c.req.header('Authorization'), auth?.id ?? null);
+  const userKey = resolveUserKey(auth);
   const result = await service.remove(userKey, id, auth);
   return jsonSuccess(c, result);
 });
@@ -250,7 +234,7 @@ const statsRoute = createRoute({
 
 library.openapi(statsRoute, async (c) => {
   const auth = c.get('auth');
-  const userKey = resolveUserKey(c.req.header('Authorization'), auth?.id ?? null);
+  const userKey = resolveUserKey(auth);
   const stats = await service.stats(userKey, auth);
   return jsonSuccess(c, stats);
 });
@@ -276,7 +260,7 @@ const recentRoute = createRoute({
 
 library.openapi(recentRoute, async (c) => {
   const auth = c.get('auth');
-  const userKey = resolveUserKey(c.req.header('Authorization'), auth?.id ?? null);
+  const userKey = resolveUserKey(auth);
   const data = await service.list(userKey, 'CURRENT', auth);
   return jsonSuccess(c, data);
 });

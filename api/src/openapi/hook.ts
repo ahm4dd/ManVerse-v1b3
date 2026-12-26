@@ -9,7 +9,7 @@ export const openApiHook: Hook<any, any, any, any> = (result, c) => {
   return jsonError(
     c,
     {
-      code: 'REQUEST_VALIDATION_FAILED',
+      code: 'VALIDATION_ERROR',
       message: 'Request validation failed',
       details: result.error.flatten(),
     },

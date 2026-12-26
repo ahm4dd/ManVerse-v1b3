@@ -7,6 +7,7 @@ import {
   normalizeRedirectUri,
   normalizeRedirectUriForCompare,
 } from '../lib/anilist-redirect';
+import { isNonLoopbackWebHost, isOAuthLoopbackBlockedOnRemoteWeb } from '../lib/connect';
 import { desktopApi, type LanAccessInfo } from '../lib/desktop';
 
 export type RedirectGuardState = {
@@ -120,21 +121,70 @@ export const useRedirectGuard = ({
       return guard;
     }
 
+    // Without keys there is no redirect to get wrong yet; the connect sheet sets both up.
+    if (!status.configured) {
+      const guard: RedirectGuardState = {
+        expectedRedirectUri,
+        configuredRedirectUri: null,
+        mismatch: false,
+        reason: null,
+        requiresConfirmation: false,
+        blocked: false,
+        source: status.source ?? null,
+      };
+      setRedirectGuard(guard);
+      return guard;
+    }
+
     const configuredRedirectUri = normalizeRedirectUri(status.redirectUri);
-    const configuredCompare = normalizeRedirectUriForCompare(status.redirectUri);
+
+    // Dynamic self-host callback works automatically on the backend when redirectUri is unset.
+    if (!configuredRedirectUri) {
+      const guard: RedirectGuardState = {
+        expectedRedirectUri,
+        configuredRedirectUri: null,
+        mismatch: false,
+        reason: null,
+        requiresConfirmation: false,
+        blocked: false,
+        source: status.source ?? null,
+      };
+      setRedirectGuard(guard);
+      return guard;
+    }
+
+    if (isNonLoopbackWebHost()) {
+      const loopbackBlocked = isOAuthLoopbackBlockedOnRemoteWeb(status);
+      const guard: RedirectGuardState = {
+        expectedRedirectUri,
+        configuredRedirectUri,
+        mismatch: loopbackBlocked,
+        reason: loopbackBlocked ? 'mismatch' : null,
+        requiresConfirmation: false,
+        blocked: loopbackBlocked,
+        source: status.source ?? null,
+      };
+      setRedirectGuard(guard);
+      return guard;
+    }
+
+    const configuredCompare = normalizeRedirectUriForCompare(configuredRedirectUri);
     const expectedNormalized = normalizeRedirectUriForCompare(expectedRedirectUri);
-    const mismatch = !configuredCompare || configuredCompare !== expectedNormalized;
-    const reason: RedirectGuardState['reason'] = !configuredRedirectUri
-      ? 'missing'
-      : mismatch
-        ? 'mismatch'
-        : null;
-    let confirmation = getRedirectConfirmationState(expectedRedirectUri);
-    let requiresConfirmation = confirmation.requiresConfirmation;
+    // Allow an explicitly configured custom HTTPS/LAN redirect URL that matches the saved/confirmed override.
+    const confirmation = getRedirectConfirmationState(expectedRedirectUri);
+    const matchesConfirmedCustom = Boolean(
+      configuredCompare &&
+        confirmation.confirmedRedirectUri &&
+        configuredCompare === confirmation.confirmedRedirectUri,
+    );
+    const mismatch =
+      !configuredCompare || (configuredCompare !== expectedNormalized && !matchesConfirmedCustom);
+    const reason: RedirectGuardState['reason'] = mismatch ? 'mismatch' : null;
+    let requiresConfirmation = confirmation.requiresConfirmation && !matchesConfirmedCustom;
     let blocked = mismatch || requiresConfirmation;
     let guard: RedirectGuardState = {
       expectedRedirectUri,
-      configuredRedirectUri: configuredRedirectUri || null,
+      configuredRedirectUri,
       mismatch,
       reason,
       requiresConfirmation,
@@ -142,9 +192,9 @@ export const useRedirectGuard = ({
       source: status.source ?? null,
     };
     if (options?.autoConfirm && !mismatch) {
-      confirmRedirectUri(expectedRedirectUri);
-      confirmation = getRedirectConfirmationState(expectedRedirectUri);
-      requiresConfirmation = confirmation.requiresConfirmation;
+      confirmRedirectUri(configuredRedirectUri || expectedRedirectUri);
+      const updatedConfirm = getRedirectConfirmationState(expectedRedirectUri);
+      requiresConfirmation = updatedConfirm.requiresConfirmation && !matchesConfirmedCustom;
       blocked = mismatch || requiresConfirmation;
       guard = { ...guard, requiresConfirmation, blocked };
     }
@@ -213,6 +263,8 @@ export const useRedirectGuard = ({
     }
     try {
       await desktopApi.updateSetting('anilistRedirectUri', normalized);
+      // Confirm the user's explicit custom redirect URI so login isn't locked back to 127.0.0.1.
+      confirmRedirectUri(normalized);
     } catch {
       return { ok: false, message: 'Unable to save the redirect URL.' };
     }

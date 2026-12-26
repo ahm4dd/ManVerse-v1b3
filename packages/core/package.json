@@ -1,6 +1,6 @@
 {
   "name": "@manverse/core",
-  "version": "2.0.3",
+  "version": "2.1.0",
   "license": "Apache-2.0",
   "description": "Core domain logic and interfaces for ManVerse",
   "main": "./src/index.ts",
@@ -8,14 +8,20 @@
   "types": "./src/index.ts",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./providers": "./src/providers.ts",
+    "./paths": "./src/paths.ts"
   },
   "scripts": {
     "build": "bun build ./src/index.ts --outdir ./dist",
-    "dev": "bun --watch ./src/index.ts"
+    "dev": "bun --watch ./src/index.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test src/*.test.ts"
   },
   "dependencies": {
     "zod": "^4.2.1"
   },
-  "devDependencies": {}
+  "devDependencies": {
+    "@types/node": "^24.10.1"
+  }
 }

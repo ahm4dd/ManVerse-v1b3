@@ -63,6 +63,18 @@ export const scoreTitleMatch = (title: string, terms: string[]) => {
   return best;
 };
 
+/** The highest chapter a result says it has, or 0 when it does not say. */
+const latestChapterNumber = (series: Series) =>
+  Number(series.latestChapter?.match(/\d+(?:\.\d+)?/)?.[0] ?? 0);
+
+/**
+ * Best title first. Providers can list a series twice under one name, such as a
+ * fan-coloured copy that stops early, so between equals the one that goes further wins.
+ */
+export const byBestMatch = (names: string[]) => (a: Series, b: Series) =>
+  scoreTitleMatch(b.title, names) - scoreTitleMatch(a.title, names) ||
+  latestChapterNumber(b) - latestChapterNumber(a);
+
 export const rankProviderResults = (results: Series[], terms: string[]) => {
   if (!results.length || terms.length === 0) return results;
 
@@ -74,9 +86,79 @@ export const rankProviderResults = (results: Series[], terms: string[]) => {
     })
     .sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
-      return a.series.title.localeCompare(b.series.title);
+      return byBestMatch(terms)(a.series, b.series) || a.series.title.localeCompare(b.series.title);
     })
     .map((entry) => entry.series);
+};
+
+/** Below this a result shares a word or two with the series, but is probably another one. */
+export const LIKELY_MATCH = 0.75;
+
+const MAX_FALLBACK_TERMS = 4;
+
+/**
+ * The names to try on a provider, one after another, until one finds the series.
+ * Providers list series in English but often under a different name than AniList's main
+ * one, so English-looking synonyms come before the romanised title.
+ */
+export const providerFallbackTerms = (details?: SeriesDetails | null) => {
+  if (!details) return [];
+  const terms = new Map<string, string>();
+  const add = (term?: string | null) => {
+    const cleaned = term?.trim() ?? '';
+    const key = normalizeMatchText(cleaned);
+    // A name in another script leaves (almost) nothing behind, and finds nothing.
+    if (cleaned.length < 3 || key.length < cleaned.length * 0.6) return;
+    if (!terms.has(key)) terms.set(key, cleaned);
+  };
+  add(buildProviderSearchTerms(details)[0]);
+  add(details.titles?.english);
+  add(details.title);
+  (details.synonyms ?? []).filter((name) => /^[\x20-\x7e’‘“”–—]+$/.test(name)).forEach(add);
+  add(details.titles?.romaji);
+  return [...terms.values()].slice(0, MAX_FALLBACK_TERMS);
+};
+
+export const isAbortError = (error: unknown): boolean => {
+  if (!error || typeof error !== 'object') return false;
+  return (error as { name?: unknown }).name === 'AbortError';
+};
+
+/**
+ * Searches with one name at a time and stops at the first that finds the series, so a
+ * provider that knows it by its main title is asked once.
+ */
+export const searchByNames = async (
+  search: (term: string) => Promise<Series[]>,
+  terms: string[],
+  names: string[] = terms,
+  signal?: AbortSignal,
+): Promise<{ results: Series[]; tried: string[]; error?: unknown; aborted?: boolean }> => {
+  const found = new Map<string, Series>();
+  const tried: string[] = [];
+  let error: unknown;
+  for (const term of terms) {
+    if (signal?.aborted) {
+      return { results: [...found.values()], tried, aborted: true };
+    }
+    try {
+      const results = await search(term);
+      if (signal?.aborted) {
+        return { results: [...found.values()], tried, aborted: true };
+      }
+      tried.push(term);
+      results.forEach((series) => found.set(series.id, series));
+      if (results.some((series) => scoreTitleMatch(series.title, names) >= LIKELY_MATCH)) break;
+    } catch (reason) {
+      if (signal?.aborted || isAbortError(reason)) {
+        return { results: [...found.values()], tried, aborted: true };
+      }
+      // A provider that fails once is not worth asking three more times.
+      error = reason;
+      break;
+    }
+  }
+  return { results: [...found.values()], tried, error };
 };
 
 const expandSynonymTerms = (value: string) => {
@@ -107,13 +189,15 @@ export const buildProviderSearchTerms = (details?: SeriesDetails | null) => {
     }
   };
 
-  push(details.titles?.english, 3.2);
-  push(details.title, 3.0);
-  push(details.titles?.romaji, 2.6);
-  push(details.titles?.native, 1.6);
+  // Only the first term is searched automatically, and synonyms are often in other
+  // languages, so they rank below the titles.
+  push(details.titles?.english, 4.4);
+  push(details.title, 4.2);
+  push(details.titles?.romaji, 3.2);
   (details.synonyms ?? []).forEach((synonym) => {
-    expandSynonymTerms(synonym).forEach((term) => push(term, 3.4));
+    expandSynonymTerms(synonym).forEach((term) => push(term, 2.0));
   });
+  push(details.titles?.native, 1.0);
 
   return Array.from(candidates.values())
     .sort((a, b) => b.score - a.score)
@@ -129,7 +213,10 @@ export const normalizeProviderInput = (provider: ProviderType, input: string) =>
     if (provider === Providers.MangaFire) {
       try {
         const url = new URL(trimmed);
-        if (url.hostname.endsWith('mangafire.to') && url.pathname.startsWith('/read/')) {
+        if (url.hostname === 'mangafire.to' && url.pathname.startsWith('/title/')) {
+          return `${url.origin}${url.pathname.replace(/\/chapter\/.*$/, '')}`;
+        }
+        if (url.hostname === 'mangafire.to' && url.pathname.startsWith('/read/')) {
           const parts = url.pathname.split('/').filter(Boolean);
           if (parts[1]) {
             return `${url.origin}/manga/${parts[1]}`;
@@ -153,17 +240,33 @@ export const normalizeProviderInput = (provider: ProviderType, input: string) =>
       : provider === Providers.MangaGG
         ? 'comic'
         : provider === Providers.MangaFire
-          ? 'manga'
-          : 'series';
+          ? // A dot marks a pre-redesign `name.id` slug; current slugs are `id-name`.
+            cleaned.includes('.')
+            ? 'manga'
+            : 'title'
+          : 'comics';
 
-  if (cleaned.startsWith('series/') || cleaned.startsWith('serie/')) {
+  if (
+    cleaned.startsWith('comics/') ||
+    cleaned.startsWith('series/') ||
+    cleaned.startsWith('serie/')
+  ) {
     return `${baseUrl}/${cleaned}`;
   }
   if (cleaned.startsWith('comic/')) {
     return `${baseUrl}/${cleaned}`;
   }
-  if (cleaned.startsWith('manga/')) {
+  if (cleaned.startsWith('manga/') || cleaned.startsWith('title/')) {
     return `${baseUrl}/${cleaned}`;
+  }
+  if (
+    provider === Providers.AsuraScans &&
+    (cleaned.startsWith('asurascans.com/') ||
+      cleaned.startsWith('www.asurascans.com/') ||
+      cleaned.startsWith('asuracomic.net/') ||
+      cleaned.startsWith('www.asuracomic.net/'))
+  ) {
+    return `https://${cleaned}`;
   }
   if (baseHost && cleaned.startsWith(`${baseHost}/`)) {
     return `https://${cleaned}`;

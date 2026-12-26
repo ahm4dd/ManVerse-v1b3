@@ -1,35 +1,29 @@
+import { Providers } from '@manverse/core';
 import { z } from 'zod';
-import type { Context } from 'hono';
-import type { HonoEnv } from '../types/api.ts';
 
 export class ValidationError extends Error {
-  constructor(public issues: z.ZodIssue[]) {
+  issues: z.ZodIssue[];
+
+  constructor(issues: z.ZodIssue[]) {
     super('Request validation failed');
     this.name = 'ValidationError';
+    this.issues = issues;
   }
 }
 
-export function parseQuery<T extends z.ZodTypeAny>(
-  c: Context<HonoEnv>,
-  schema: T,
-): z.infer<T> {
-  const result = schema.safeParse(c.req.query());
-  if (!result.success) {
-    throw new ValidationError(result.error.issues);
-  }
+/**
+ * Strict boolean query parameter parser.
+ * Avoids z.coerce.boolean() where Boolean("false") === true!
+ */
+export const booleanQuerySchema = z
+  .enum(['true', '1', 'false', '0'])
+  .transform((value) => value === 'true' || value === '1');
 
-  return result.data;
-}
+export const positiveIntParamSchema = z.coerce.number().int().positive();
 
-export async function parseJson<T extends z.ZodTypeAny>(
-  c: Context<HonoEnv>,
-  schema: T,
-): Promise<z.infer<T>> {
-  const body = await c.req.json();
-  const result = schema.safeParse(body);
-  if (!result.success) {
-    throw new ValidationError(result.error.issues);
-  }
-
-  return result.data;
-}
+export const providerEnumSchema = z.enum([
+  Providers.AsuraScans,
+  Providers.Toonily,
+  Providers.MangaGG,
+  Providers.MangaFire,
+]);

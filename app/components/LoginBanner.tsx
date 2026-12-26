@@ -1,48 +1,75 @@
 import React, { useState } from 'react';
 import { anilistApi } from '../lib/anilist';
+import { desktopApi } from '../lib/desktop';
+import {
+  isOAuthLoopbackBlockedOnRemoteWeb,
+  openConnectSheet,
+  openLoginPairing,
+  startAniListSignIn,
+} from '../lib/connect';
 import { XIcon } from './Icons';
 
-const LoginBanner: React.FC = () => {
+interface LoginBannerProps {
+  onOpenPairing?: () => void;
+}
+
+const LoginBanner: React.FC<LoginBannerProps> = ({ onOpenPairing }) => {
   const [visible, setVisible] = useState(true);
+  const [connecting, setConnecting] = useState(false);
 
   if (!visible) return null;
 
+  const handleConnect = async () => {
+    if (desktopApi.isAvailable) {
+      await startAniListSignIn();
+      return;
+    }
+    setConnecting(true);
+    try {
+      const status = await anilistApi.getCredentialStatus();
+      if (!status?.configured) {
+        openConnectSheet();
+        return;
+      }
+      if (isOAuthLoopbackBlockedOnRemoteWeb(status)) {
+        if (onOpenPairing) {
+          onOpenPairing();
+        } else {
+          openLoginPairing();
+        }
+        return;
+      }
+      await startAniListSignIn();
+    } finally {
+      setConnecting(false);
+    }
+  };
+
   return (
-    <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-blue-600/20 to-purple-600/20 border border-blue-500/20 p-6 flex flex-col sm:flex-row items-center justify-between gap-6 group">
-      <div className="absolute inset-0 bg-surfaceHighlight/40 opacity-0 group-hover:opacity-100 transition-opacity" />
-      
-      <div className="relative z-10 flex-1 text-center sm:text-left">
-        <h3 className="text-lg font-bold text-white mb-1">Sync your library</h3>
+    <div className="card flex flex-col items-center justify-between gap-4 p-4 sm:flex-row sm:pl-5">
+      <div className="text-center sm:text-left">
+        <h3 className="text-sm font-semibold text-white">Keep your place everywhere</h3>
         <p className="text-sm text-gray-400">
-           Connect with AniList to track progress, organize your reading lists, and get personalized recommendations across devices.
+          Connect AniList and your lists and chapters stay in step.
         </p>
       </div>
-
-      <div className="relative z-10 flex items-center gap-3">
-         <button 
-           onClick={async () => {
-             try {
-               const authUrl = await anilistApi.getLoginUrl();
-               window.location.href = authUrl;
-             } catch {
-               const status = await anilistApi.getCredentialStatus();
-               if (!status?.configured) {
-                 alert('AniList is not configured yet. Open Settings → AniList setup.');
-               } else {
-                 alert('AniList login failed. Check your credentials and try again.');
-               }
-             }
-           }}
-           className="bg-[#02A9FF] hover:bg-[#0297e6] text-white px-5 py-2.5 rounded-xl font-bold text-sm shadow-lg shadow-blue-500/20 transition-transform active:scale-95"
-         >
-           Connect AniList
-         </button>
-         <button 
-           onClick={() => setVisible(false)}
-           className="p-2.5 rounded-xl hover:bg-white/10 text-gray-400 hover:text-white transition-colors"
-         >
-           <XIcon className="w-4 h-4" />
-         </button>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={connecting}
+          onClick={() => void handleConnect()}
+          className="btn btn-primary disabled:opacity-60"
+        >
+          {connecting ? 'Checking...' : 'Connect AniList'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setVisible(false)}
+          aria-label="Dismiss"
+          className="btn btn-quiet w-10 px-0"
+        >
+          <XIcon className="h-4 w-4" />
+        </button>
       </div>
     </div>
   );

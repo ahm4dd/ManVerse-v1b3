@@ -21,10 +21,10 @@ const RestartPromptModal: React.FC<RestartPromptModalProps> = ({
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center px-4 py-4">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onLater} />
-      <div className="relative w-full max-w-lg bg-surface border border-white/10 rounded-2xl shadow-2xl overflow-hidden">
+      <div className="sheet relative w-full max-w-lg overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
           <div>
-            <p className="text-[11px] uppercase tracking-[0.2em] text-gray-500">Restart required</p>
+            <p className="text-[11px]  text-gray-500">Restart required</p>
             <h2 className="text-xl font-bold text-white">{title}</h2>
           </div>
           <button
@@ -37,7 +37,7 @@ const RestartPromptModal: React.FC<RestartPromptModalProps> = ({
 
         <div className="px-6 py-6 space-y-4">
           <p className="text-sm text-gray-300">{description}</p>
-          <div className="rounded-xl border border-white/10 bg-surfaceHighlight/40 px-4 py-3 text-xs text-gray-400">
+          <div className="card !rounded-2xl px-4 py-3 text-xs text-gray-400">
             The app will relaunch and you can continue signing in right away.
           </div>
         </div>
@@ -45,13 +45,13 @@ const RestartPromptModal: React.FC<RestartPromptModalProps> = ({
         <div className="px-6 py-4 border-t border-white/10 flex items-center justify-end gap-3">
           <button
             onClick={onLater}
-            className="px-4 py-2 rounded-lg text-xs font-semibold text-gray-300 hover:text-white hover:bg-white/5 border border-white/10 transition"
+            className="btn btn-quiet min-h-0 h-9 px-3.5 text-xs"
           >
             Later
           </button>
           <button
             onClick={onRestart}
-            className="px-5 py-2 rounded-lg bg-primary text-black text-xs font-bold shadow-lg shadow-primary/30 hover:brightness-110 transition"
+            className="btn btn-primary min-h-0 h-9 px-3.5 text-xs"
           >
             Restart now
           </button>

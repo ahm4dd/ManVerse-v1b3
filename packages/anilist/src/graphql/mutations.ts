@@ -35,7 +35,7 @@ export const SAVE_MEDIA_LIST_ENTRY = gql`
       id
       mediaId
       status
-      score
+      score(format: POINT_100)
       progress
       progressVolumes
       repeat

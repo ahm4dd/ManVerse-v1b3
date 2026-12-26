@@ -20,8 +20,12 @@ app/playwright-report
 tmp
 *.tsbuildinfo
 legacy/
-desktop/bundled-bun/
-desktop/runtime/
+EzSolver/
+# Local test setup: builds FlareSolverr from the EzSolver folder
+docker-compose.override.yml
+src-tauri/target/
+src-tauri/binaries/*
+!src-tauri/binaries/.gitkeep
 
 # Editor directories and files
 .vscode/*
@@ -33,3 +37,8 @@ desktop/runtime/
 *.njsproj
 *.sln
 *.sw?
+
+# Impeccable local & runtime files (keep .impeccable/config.json committable)
+**/.impeccable/config.local.json
+**/.impeccable/hook.cache.json
+**/.impeccable/review/

@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
 export const BrowserConfigSchema = z.object({
-  headless: z.union([z.boolean(), z.literal('shell')]).default('shell'),
+  headless: z.union([z.boolean(), z.literal('shell')]).default(true),
+  executablePath: z.string().optional(),
   args: z.array(z.string()).default(['--no-sandbox', '--disable-setuid-sandbox']),
   viewport: z
     .object({

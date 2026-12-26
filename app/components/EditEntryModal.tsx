@@ -1,7 +1,9 @@
+import Picker from './Picker';
 import React, { useState } from 'react';
+import logoUrl from '../assets/logo.png';
 import { anilistApi } from '../lib/anilist';
 import { XIcon, StarIcon } from './Icons';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 
 type EditableEntry = {
   status?: string | null;
@@ -29,50 +31,61 @@ interface EditEntryModalProps {
   media: EditableMedia; // Series info
   onClose: () => void;
   onUpdate: () => void;
+  /** Offer to take the series out of the library. */
+  removable?: boolean;
 }
 
-const EditEntryModal: React.FC<EditEntryModalProps> = ({ entry, media, onClose, onUpdate }) => {
+const EditEntryModal: React.FC<EditEntryModalProps> = ({ entry, media, onClose, onUpdate, removable }) => {
   const [status, setStatus] = useState(entry?.status || 'PLANNING');
   const [score, setScore] = useState(entry?.score || 0);
   const [progress, setProgress] = useState(entry?.progress || 0);
   const [notes, setNotes] = useState(entry?.notes || '');
   const [saving, setSaving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  const finish = async (request: Promise<boolean | undefined>) => {
+    setSaving(true);
+    setFailed(false);
+    const success = await request;
+    setSaving(false);
+    if (success) {
+      onUpdate();
+      onClose();
+    } else {
+      setFailed(true);
+    }
+  };
 
   const handleSave = async () => {
-    setSaving(true);
-    const success = await anilistApi.updateEntry({
+    await finish(anilistApi.updateEntry({
       mediaId: media.id,
       status,
       score,
       progress,
       notes
-    });
-    setSaving(false);
-    if (success) {
-      onUpdate();
-      onClose();
-    }
+    }));
   };
 
   const banner = media.bannerImage || media.coverImage.extraLarge || '';
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/80 backdrop-blur-sm" onClick={onClose} />
+      <div className="scrim absolute inset-0" onClick={onClose} />
       
-      <motion.div 
+      <m.div 
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.95 }}
-        className="relative w-full max-w-2xl bg-[#151515] rounded-xl shadow-2xl border border-white/10 overflow-hidden"
+        className="sheet relative w-full max-w-2xl overflow-hidden"
       >
         {/* Header Image */}
         <div className="h-40 relative">
-          <img src={banner} className="w-full h-full object-cover opacity-50" />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#151515] to-transparent" />
+          <img src={banner} loading="lazy" decoding="async" className="w-full h-full object-cover opacity-50" />
+          <div className="absolute inset-0 bg-gradient-to-t from-surface to-transparent" />
           
           <div className="absolute bottom-6 left-6 flex items-end gap-5">
-             <img src={media.coverImage.extraLarge || '/logo.png'} className="w-24 h-36 rounded-lg shadow-xl object-cover border-2 border-[#151515]" />
+             <img src={media.coverImage.extraLarge || logoUrl} loading="lazy" decoding="async" className="w-24 h-36 rounded-lg shadow-xl object-cover ring-1 ring-white/15" />
              <div className="mb-2">
                 <h2 className="text-2xl font-bold text-white line-clamp-1">{media.title.english || media.title.romaji}</h2>
              </div>
@@ -89,18 +102,20 @@ const EditEntryModal: React.FC<EditEntryModalProps> = ({ entry, media, onClose, 
            {/* Status */}
            <div>
               <label className="text-xs font-bold text-gray-500 uppercase mb-2 block">Status</label>
-              <select 
-                value={status} 
-                onChange={e => setStatus(e.target.value)}
-                className="w-full bg-surfaceHighlight border border-white/10 text-white rounded-lg px-4 py-3 font-medium outline-none focus:border-primary"
-              >
-                 <option value="CURRENT">Reading</option>
-                 <option value="PLANNING">Plan to Read</option>
-                 <option value="COMPLETED">Completed</option>
-                 <option value="DROPPED">Dropped</option>
-                 <option value="PAUSED">Paused</option>
-                 <option value="REPEATING">Rereading</option>
-              </select>
+              <Picker
+                label="Status"
+                value={status}
+                onChange={(value) => setStatus(value)}
+                className="w-full"
+                options={[
+                  { value: 'CURRENT', label: 'Reading' },
+                  { value: 'PLANNING', label: 'Plan to Read' },
+                  { value: 'COMPLETED', label: 'Completed' },
+                  { value: 'DROPPED', label: 'Dropped' },
+                  { value: 'PAUSED', label: 'Paused' },
+                  { value: 'REPEATING', label: 'Rereading' },
+                ]}
+              />
            </div>
 
            {/* Score */}
@@ -113,7 +128,7 @@ const EditEntryModal: React.FC<EditEntryModalProps> = ({ entry, media, onClose, 
                   max="100" // Assuming 100 point scale, can adjust
                   value={score}
                   onChange={e => setScore(Number(e.target.value))}
-                  className="w-full bg-surfaceHighlight border border-white/10 text-white rounded-lg px-4 py-3 font-medium outline-none focus:border-primary"
+                  className="field w-full"
                 />
                 <StarIcon className="absolute right-4 top-3.5 w-4 h-4 text-yellow-500" fill />
               </div>
@@ -148,7 +163,7 @@ const EditEntryModal: React.FC<EditEntryModalProps> = ({ entry, media, onClose, 
                 value={notes}
                 onChange={e => setNotes(e.target.value)}
                 rows={3}
-                className="w-full bg-surfaceHighlight border border-white/10 text-white rounded-lg px-4 py-3 font-medium outline-none focus:border-primary resize-none"
+                className="field w-full"
                 placeholder="Write some notes..."
               />
            </div>
@@ -156,20 +171,31 @@ const EditEntryModal: React.FC<EditEntryModalProps> = ({ entry, media, onClose, 
         </div>
 
         {/* Footer */}
-        <div className="p-6 bg-surfaceHighlight/30 border-t border-white/5 flex justify-end gap-3">
+        <div className="p-6 bg-surfaceHighlight/30 border-t border-white/5 flex flex-wrap items-center justify-end gap-3">
+           {failed && <p role="alert" className="mr-auto text-sm text-white">That did not save. Try again.</p>}
+           {removable && !failed && (
+             <button
+               type="button"
+               onClick={() => (confirming ? void finish(anilistApi.removeEntry(media.id)) : setConfirming(true))}
+               disabled={saving}
+               className="btn btn-quiet mr-auto"
+             >
+               {confirming ? 'Yes, remove it' : 'Remove from library'}
+             </button>
+           )}
            <button onClick={onClose} className="px-6 py-2.5 rounded-lg text-sm font-bold text-gray-400 hover:text-white hover:bg-white/5 transition-colors">
               Cancel
            </button>
            <button 
              onClick={handleSave}
              disabled={saving}
-             className="px-8 py-2.5 rounded-lg text-sm font-bold bg-[#3DB4F2] text-white hover:bg-[#3db4f2]/90 shadow-lg shadow-blue-500/20 transition-all flex items-center gap-2"
+             className="btn btn-primary"
            >
               {saving ? 'Saving...' : 'Save'}
            </button>
         </div>
 
-      </motion.div>
+      </m.div>
     </div>
   );
 };

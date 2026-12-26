@@ -1,18 +1,38 @@
 {
-  "version": "__VERSION__",
+  "version": "2.0.3",
   "description": "Local-first manga/manhwa reader with AniList sync.",
-  "homepage": "https://github.com/ahm4dd/ManVerse",
+  "homepage": "https://github.com/ahm4dd/ManVerse-v1b3",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/ahm4dd/ManVerse/releases/download/v__VERSION__/__SETUP_EXE__",
-      "hash": "__SHA256__"
+      "url": "https://github.com/ahm4dd/ManVerse-v1b3/releases/download/v2.0.3/ManVerse_2.0.3_x64-setup.exe",
+      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   },
   "installer": {
-    "args": "/S"
+    "args": [
+      "/S",
+      "/D=$dir"
+    ]
+  },
+  "uninstaller": {
+    "file": "uninstall.exe",
+    "args": [
+      "/S"
+    ]
   },
   "shortcuts": [
-    ["$env:ProgramFiles\\ManVerse\\ManVerse.exe", "ManVerse"]
-  ]
+    [
+      "ManVerse.exe",
+      "ManVerse"
+    ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/ahm4dd/ManVerse-v1b3/releases/download/v$version/ManVerse_$version_x64-setup.exe"
+      }
+    }
+  }
 }

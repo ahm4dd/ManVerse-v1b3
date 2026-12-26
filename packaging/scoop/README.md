@@ -1,8 +1,9 @@
-# Scoop manifest template
+# Scoop manifest
 
-Replace the placeholders in `manverse.json`:
-- `__VERSION__`: release version (example: 1.1.1)
-- `__SETUP_EXE__`: actual installer filename from the GitHub release
-- `__SHA256__`: sha256 of the installer
+Update version, installer URL, and SHA256 hash automatically after a Windows release build:
 
-Publish this file to a Scoop bucket repo (example: `scoop-manverse`).
+```bash
+pnpm bump:packaging -- --version <x.y.z> --setup /path/to/ManVerse_<x.y.z>_x64-setup.exe --skip-aur --skip-winget
+```
+
+Shortcuts are `$dir`-relative (`ManVerse.exe`) and installs include a clean `uninstall.exe` entry. Publish `manverse.json` to your Scoop bucket repository (e.g., `scoop-manverse`).

@@ -1,59 +1,62 @@
-import { anilistConfig } from '../config/anilist.config.js';
-import { AniListRateLimitError } from '../types.js';
+import { anilistConfig } from '../config/anilist.config.ts';
+
+export interface RateLimiterOptions {
+  maxRequests?: number;
+  window?: number;
+}
 
 /**
- * Rate limiter for AniList API (90 requests per minute)
- * Implements sliding window rate limiting
+ * Serialized FIFO sliding-window rate limiter for AniList API.
+ * Prevents check-then-act bursts and thundering-herd wakeups.
  */
 export class RateLimiter {
   private timestamps: number[] = [];
-  private config = {
-    ...anilistConfig.rateLimit,
-    maxRequests:
+  private chain: Promise<void> = Promise.resolve();
+  private readonly maxRequests: number;
+  private readonly windowMs: number;
+
+  constructor(options: RateLimiterOptions = {}) {
+    this.maxRequests =
+      options.maxRequests ??
       getEnvNumber('ANILIST_RPM') ??
       getEnvNumber('ANILIST_RATE_LIMIT') ??
-      anilistConfig.rateLimit.maxRequests,
-    window:
-      getEnvNumber('ANILIST_RATE_LIMIT_WINDOW_MS') ?? anilistConfig.rateLimit.window,
-  };
-
-  /**
-   * Wait if necessary to comply with rate limits
-   * @returns Promise that resolves when request can proceed
-   */
-  async waitForSlot(): Promise<void> {
-    const now = Date.now();
-
-    // Remove timestamps older than the window
-    this.timestamps = this.timestamps.filter((timestamp) => now - timestamp < this.config.window);
-
-    // If we're at the limit, wait until oldest request expires
-    if (this.timestamps.length >= this.config.maxRequests) {
-      const oldestTimestamp = this.timestamps[0];
-      const waitTime = this.config.window - (now - oldestTimestamp);
-
-      if (waitTime > 0) {
-        console.warn(`⏱️  Rate limit reached, waiting ${Math.ceil(waitTime / 1000)}s...`);
-        await new Promise((resolve) => setTimeout(resolve, waitTime));
-      }
-
-      // Re-clean timestamps after waiting
-      const afterWait = Date.now();
-      this.timestamps = this.timestamps.filter(
-        (timestamp) => afterWait - timestamp < this.config.window,
-      );
-    }
-
-    // Record this request
-    this.timestamps.push(Date.now());
+      anilistConfig.rateLimit.maxRequests;
+    this.windowMs =
+      options.window ??
+      getEnvNumber('ANILIST_RATE_LIMIT_WINDOW_MS') ??
+      anilistConfig.rateLimit.window;
   }
 
   /**
-   * Get current request count in window
+   * Wait in strict FIFO order until a request slot is available, then reserve it.
    */
+  waitForSlot(): Promise<void> {
+    const next = this.chain.then(() => this.acquireSlot());
+    this.chain = next.catch(() => {
+      // Keep the FIFO chain alive even if a caller error somehow occurred.
+    });
+    return next;
+  }
+
+  private async acquireSlot(): Promise<void> {
+    while (true) {
+      const now = Date.now();
+      this.timestamps = this.timestamps.filter((ts) => now - ts < this.windowMs);
+
+      if (this.timestamps.length < this.maxRequests) {
+        this.timestamps.push(now);
+        return;
+      }
+
+      const oldest = this.timestamps[0];
+      const waitTime = Math.max(1, this.windowMs - (now - oldest));
+      await new Promise<void>((resolve) => setTimeout(resolve, waitTime));
+    }
+  }
+
   getRequestCount(): number {
     const now = Date.now();
-    this.timestamps = this.timestamps.filter((timestamp) => now - timestamp < this.config.window);
+    this.timestamps = this.timestamps.filter((ts) => now - ts < this.windowMs);
     return this.timestamps.length;
   }
 }

@@ -10,10 +10,10 @@ fi
 
 if command -v apt-get >/dev/null 2>&1; then
   apt-get update
-  apt-get install -y ca-certificates gnupg
-  install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL "${BASE_URL}/public.key" | gpg --dearmor -o /etc/apt/keyrings/manverse.gpg
-  echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/manverse.gpg] ${BASE_URL}/deb stable main" \
+  apt-get install -y ca-certificates curl gnupg
+  install -m 0755 -d /usr/share/keyrings
+  curl -fsSL "${BASE_URL}/public.key" | gpg --dearmor --yes -o /usr/share/keyrings/manverse.gpg
+  echo "deb [arch=amd64 signed-by=/usr/share/keyrings/manverse.gpg] ${BASE_URL}/deb stable main" \
     > /etc/apt/sources.list.d/manverse.list
   apt-get update
   apt-get install -y manverse
@@ -21,8 +21,15 @@ if command -v apt-get >/dev/null 2>&1; then
 fi
 
 if command -v dnf >/dev/null 2>&1; then
-  dnf install -y dnf-plugins-core ca-certificates
-  dnf config-manager --add-repo "${BASE_URL}/manverse.repo"
+  dnf install -y ca-certificates curl
+  if dnf config-manager addrepo --help >/dev/null 2>&1; then
+    # Fedora 41+ / dnf5
+    dnf config-manager addrepo --overwrite --from-repofile="${BASE_URL}/manverse.repo"
+  else
+    # dnf4
+    dnf install -y dnf-plugins-core
+    dnf config-manager --add-repo "${BASE_URL}/manverse.repo"
+  fi
   dnf install -y manverse
   exit 0
 fi
@@ -35,4 +42,4 @@ MSG
   exit 0
 fi
 
-echo "Unsupported distro. See https://github.com/ahm4dd/ManVerse for manual install."
+echo "Unsupported distro. See https://github.com/ahm4dd/ManVerse-v1b3 for manual install."

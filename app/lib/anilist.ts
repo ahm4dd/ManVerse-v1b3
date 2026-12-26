@@ -1,9 +1,7 @@
 import { Notification, Series, SeriesDetails } from '../types';
 import { apiRequest, getApiUrl, getStoredToken, setStoredToken } from './api-client';
+import { desktopApi } from './desktop';
 
-const ANILIST_API = 'https://graphql.anilist.co';
-// NOTE: Replace with your actual Client ID from https://anilist.co/settings/developer
-const CLIENT_ID = '24867'; 
 const DEMO_TOKEN = 'DEMO_MODE_TOKEN';
 const USER_CACHE_KEY = 'manverse_user';
 const USER_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -36,6 +34,7 @@ type AniListLibraryEntry = {
     };
     bannerImage?: string | null;
     status?: string;
+    chapters?: number | null;
   };
 };
 
@@ -236,330 +235,6 @@ function clearCachedUser() {
   localStorage.removeItem(USER_CACHE_KEY);
 }
 
-const SEARCH_QUERY = `
-query ($search: String, $page: Int, $perPage: Int, $sort: [MediaSort], $format: MediaFormat, $status: MediaStatus, $genre: String, $countryOfOrigin: CountryCode) {
-  Page(page: $page, perPage: $perPage) {
-    pageInfo {
-      total
-      currentPage
-      lastPage
-      hasNextPage
-    }
-    media(search: $search, type: MANGA, sort: $sort, format: $format, status: $status, genre: $genre, countryOfOrigin: $countryOfOrigin) {
-      id
-      title {
-        romaji
-        english
-        native
-      }
-      coverImage {
-        extraLarge
-        large
-      }
-      bannerImage
-      description
-      status
-      averageScore
-      genres
-      format
-      chapters
-      volumes
-      updatedAt
-      countryOfOrigin
-      nextAiringEpisode {
-        airingAt
-        timeUntilAiring
-        episode
-      }
-      staff {
-        edges {
-          role
-          node {
-            name {
-              full
-            }
-          }
-        }
-      }
-    }
-  }
-}
-`;
-
-const TRENDING_QUERY = `
-query ($page: Int, $perPage: Int) {
-  Page(page: $page, perPage: $perPage) {
-    media(sort: TRENDING_DESC, type: MANGA) {
-      id
-      title {
-        romaji
-        english
-      }
-      coverImage {
-        extraLarge
-        large
-      }
-      status
-      averageScore
-      genres
-      format
-      bannerImage
-      chapters
-      volumes
-      updatedAt
-      countryOfOrigin
-      nextAiringEpisode {
-        airingAt
-        timeUntilAiring
-        episode
-      }
-    }
-  }
-}
-`;
-
-const DETAILS_QUERY = `
-query ($id: Int) {
-  Media(id: $id, type: MANGA) {
-    id
-    title {
-      romaji
-      english
-      native
-    }
-    coverImage {
-      extraLarge
-      large
-    }
-    bannerImage
-    description
-    status
-    averageScore
-    genres
-    format
-    chapters
-    volumes
-    updatedAt
-    countryOfOrigin
-    nextAiringEpisode {
-      airingAt
-      timeUntilAiring
-      episode
-    }
-    staff {
-      edges {
-        role
-        node {
-          name {
-            full
-          }
-        }
-      }
-    }
-    mediaListEntry {
-      id
-      status
-      progress
-      score
-      startedAt { year month day }
-      completedAt { year month day }
-      repeat
-      notes
-    }
-    recommendations(sort: RATING_DESC, page: 1, perPage: 10) {
-      nodes {
-        mediaRecommendation {
-          id
-          title {
-            romaji
-            english
-          }
-          coverImage {
-            large
-            extraLarge
-          }
-          status
-          averageScore
-          genres
-          format
-          chapters
-          volumes
-        }
-      }
-    }
-  }
-}
-`;
-
-const UPDATE_ENTRY_MUTATION = `
-mutation ($mediaId: Int, $status: MediaListStatus, $score: Float, $progress: Int, $repeat: Int, $notes: String, $startedAt: FuzzyDateInput, $completedAt: FuzzyDateInput) {
-  SaveMediaListEntry(mediaId: $mediaId, status: $status, score: $score, progress: $progress, repeat: $repeat, notes: $notes, startedAt: $startedAt, completedAt: $completedAt) {
-    id
-    status
-    progress
-    score
-  }
-}
-`;
-
-const UPDATE_PROGRESS_MUTATION = `
-mutation ($mediaId: Int, $progress: Int) {
-  SaveMediaListEntry(mediaId: $mediaId, progress: $progress) {
-    id
-    progress
-    status
-  }
-}
-`;
-
-const UPDATE_STATUS_MUTATION = `
-mutation ($mediaId: Int, $status: MediaListStatus) {
-  SaveMediaListEntry(mediaId: $mediaId, status: $status) {
-    id
-    status
-  }
-}
-`;
-
-const VIEWER_QUERY = `
-query {
-  Viewer {
-    id
-    name
-    avatar {
-      large
-    }
-    about
-    bannerImage
-  }
-}
-`;
-
-const USER_LIST_QUERY = `
-query ($userId: Int, $status: MediaListStatus) {
-  MediaListCollection(userId: $userId, type: MANGA, status: $status) {
-    lists {
-      name
-      entries {
-        id
-        progress
-        score
-        updatedAt
-        media {
-          id
-          title {
-            romaji
-            english
-          }
-          coverImage {
-            large
-            extraLarge
-          }
-          bannerImage
-          format
-          status
-          chapters
-          volumes
-          genres
-          averageScore
-          countryOfOrigin
-        }
-      }
-    }
-  }
-}
-`;
-
-const USER_STATS_QUERY = `
-query ($userId: Int) {
-  User(id: $userId) {
-    stats {
-      mangaActivityHistory {
-        date
-        amount
-        level
-      }
-    }
-    statistics {
-      manga {
-        count
-        chaptersRead
-        volumesRead
-        meanScore
-        standardDeviation
-        minutesRead
-        genres(sort: COUNT_DESC) {
-          genre
-          count
-          meanScore
-          minutesRead
-          chaptersRead
-        }
-        statuses {
-          status
-          count
-          meanScore
-          chaptersRead
-        }
-        formats {
-          format
-          count
-        }
-        countries {
-          country
-          count
-        }
-      }
-    }
-  }
-}
-`;
-
-const USER_ACTIVITY_QUERY = `
-query ($userId: Int) {
-  Page(perPage: 10) {
-    activities(userId: $userId, type: MEDIA_LIST, sort: ID_DESC) {
-      ... on ListActivity {
-        id
-        status
-        progress
-        createdAt
-        media {
-          id
-          title {
-            userPreferred
-          }
-          coverImage {
-            medium
-          }
-        }
-      }
-    }
-  }
-}
-`;
-
-const NOTIFICATIONS_QUERY = `
-query {
-  Page(perPage: 10) {
-    notifications(type_in: [ACTIVITY_MESSAGE, ACTIVITY_REPLY, FOLLOWING, RELATED_MEDIA_ADDITION]) {
-      ... on ActivityMessageNotification {
-        id
-        type
-        createdAt
-        message
-        user {
-          name
-          avatar {
-            medium
-          }
-        }
-      }
-    }
-  }
-}
-`;
-
 // --- MOCK DATA ---
 
 const MOCK_USER = {
@@ -740,7 +415,7 @@ const MOCK_ACTIVITY = {
 };
 
 
-function timeAgo(timestamp: number | null): string {
+function timeAgo(timestamp?: number | null): string {
   if (!timestamp) return '';
   const seconds = Math.floor((Date.now() / 1000) - timestamp);
   
@@ -780,9 +455,55 @@ export const anilistApi = {
     clearCachedUser();
   },
 
+  async exchangeAuthCode(code: string, options?: { signal?: AbortSignal }): Promise<string> {
+    const data = await apiRequest<{ token: string }>('/api/auth/exchange', {
+      method: 'POST',
+      skipAuth: true,
+      signal: options?.signal,
+      body: JSON.stringify({ code }),
+    });
+    if (!data?.token) {
+      throw new Error('Missing session token in auth exchange response');
+    }
+    this.setToken(data.token);
+    return data.token;
+  },
+
+  async startDevicePairing(options?: { signal?: AbortSignal }): Promise<{
+    code: string;
+    shortCode: string;
+    expiresAt: number;
+    expiresInSeconds: number;
+  }> {
+    return apiRequest('/api/auth/pair/start', {
+      method: 'POST',
+      signal: options?.signal,
+    });
+  },
+
+  async claimDevicePairing(code: string, options?: { signal?: AbortSignal }): Promise<string> {
+    const data = await apiRequest<{ token: string }>('/api/auth/pair/claim', {
+      method: 'POST',
+      skipAuth: true,
+      signal: options?.signal,
+      body: JSON.stringify({ code: code.trim() }),
+    });
+    if (!data?.token) {
+      throw new Error('Missing session token in device pairing response');
+    }
+    this.setToken(data.token);
+    return data.token;
+  },
+
+  async cancelDevicePairing(): Promise<void> {
+    await apiRequest('/api/auth/pair/cancel', { method: 'POST' }).catch(() => {});
+  },
+
   logout() {
     if (this.token && this.token !== DEMO_TOKEN) {
-      apiRequest('/api/auth/logout', { method: 'POST', skipAuth: true }).catch(() => {});
+      apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {
+        // Ignore logout request errors while clearing local session state.
+      });
     }
     this.token = null;
     setStoredToken(null);
@@ -790,30 +511,60 @@ export const anilistApi = {
   },
 
   async getLoginUrl() {
+    return (await this.requestSignIn(false)).authUrl;
+  },
+
+  /** A sign-in that happens in the system browser; collect its outcome with the ticket. */
+  async startBrowserSignIn() {
+    const data = await this.requestSignIn(true);
+    if (!data.ticket) throw new Error('The API did not return a sign-in ticket');
+    return { authUrl: data.authUrl, ticket: data.ticket };
+  },
+
+  async pollSignIn(ticket: string, signal?: AbortSignal) {
+    return apiRequest<{ status: 'pending' | 'expired' | 'done'; code?: string; error?: string }>(
+      '/api/auth/anilist/poll',
+      { method: 'POST', skipAuth: true, signal, timeoutMs: 10_000, body: JSON.stringify({ ticket }) },
+    );
+  },
+
+  async requestSignIn(handoff: boolean) {
     const params = new URLSearchParams();
     if (typeof window !== 'undefined' && window.location?.origin) {
       const status = await this.getCredentialStatus();
       const runtimeHost = window.location.hostname;
-      const isLocalHost = (host: string) =>
-        host === 'localhost' || host === '127.0.0.1' || host === '::1';
+      const isLocalHost = (host: string) => {
+        const normalized = host.trim().toLowerCase();
+        return (
+          normalized === 'localhost' ||
+          normalized === '127.0.0.1' ||
+          normalized === '::1' ||
+          normalized === '[::1]' ||
+          normalized === '0.0.0.0'
+        );
+      };
       const isEquivalentHost = (a: string, b: string) =>
         a === b || (isLocalHost(a) && isLocalHost(b));
       let resolvedRedirectUri: string | null = null;
 
       if (status?.redirectUri) {
-        try {
-          const statusHost = new URL(status.redirectUri).hostname;
-          if (isEquivalentHost(statusHost, runtimeHost)) {
-            resolvedRedirectUri = status.redirectUri;
+        if (desktopApi.isAvailable) {
+          resolvedRedirectUri = status.redirectUri;
+        } else {
+          try {
+            const statusHost = new URL(status.redirectUri).hostname;
+            if (isEquivalentHost(statusHost, runtimeHost)) {
+              resolvedRedirectUri = status.redirectUri;
+            }
+          } catch {
+            // ignore invalid status redirectUri
           }
-        } catch {
-          // ignore invalid status redirectUri
         }
       }
 
       if (!resolvedRedirectUri) {
         const apiUrl = new URL(getApiUrl());
-        if (runtimeHost && !isEquivalentHost(apiUrl.hostname, runtimeHost)) {
+        if (runtimeHost && isLocalHost(apiUrl.hostname) && !isLocalHost(runtimeHost)) {
           apiUrl.hostname = runtimeHost;
         }
         resolvedRedirectUri = `${apiUrl.origin}/api/auth/anilist/callback`;
@@ -823,15 +574,11 @@ export const anilistApi = {
     } else {
       params.set('redirectUri', `${getApiUrl()}/api/auth/anilist/callback`);
     }
-    const query = params.toString();
-    const data = await apiRequest<{ authUrl: string }>(
-      `/api/auth/anilist/login${query ? `?${query}` : ''}`,
-      {
-        method: 'POST',
-        skipAuth: true,
-      },
+    if (handoff) params.set('handoff', '1');
+    return apiRequest<{ authUrl: string; ticket?: string }>(
+      `/api/auth/anilist/login?${params.toString()}`,
+      { method: 'POST', skipAuth: true },
     );
-    return data.authUrl;
   },
 
   async getCredentialStatus() {
@@ -846,7 +593,7 @@ export const anilistApi = {
     }
   },
 
-  async getCurrentUser(): Promise<AniListUser | null> {
+  async getCurrentUser(options?: { signal?: AbortSignal }): Promise<AniListUser | null> {
     if (this.token === DEMO_TOKEN) return MOCK_USER;
 
     if (!this.token) return null;
@@ -871,11 +618,6 @@ export const anilistApi = {
           avatar: payload.avatar ?? undefined,
         };
       }
-      if (!payload.anilistToken) {
-        logDesktopAuth('auth.jwt.missing_anilist', {
-          keys: Object.keys(payload),
-        });
-      }
     } else {
       logDesktopAuth('auth.jwt.decode_failed');
     }
@@ -883,28 +625,31 @@ export const anilistApi = {
     logDesktopAuth('auth.user.fetch', {
       apiUrl: getApiUrl(),
       tokenLength: this.token.length,
-      hasAnilistToken: Boolean(payload?.anilistToken),
     });
 
     const recoverAuthToken = async () => {
       if (!this.token) return null;
       logDesktopAuth('auth.recover.start', { tokenLength: this.token.length });
       try {
-        const payload = await apiRequest<{ token: string; user: AniListUser | null }>('/api/auth/recover', {
-          method: 'POST',
-          skipAuth: true,
-          body: JSON.stringify({ token: this.token }),
-        });
-        if (payload?.token) {
-          this.setToken(payload.token);
-          if (payload.user) {
-            writeCachedUser(this.token, payload.user);
+        const recoverPayload = await apiRequest<{ token: string; user: AniListUser | null }>(
+          '/api/auth/recover',
+          {
+            method: 'POST',
+            skipAuth: true,
+            signal: options?.signal,
+            body: JSON.stringify({ token: this.token }),
+          },
+        );
+        if (recoverPayload?.token) {
+          this.setToken(recoverPayload.token);
+          if (recoverPayload.user) {
+            writeCachedUser(this.token, recoverPayload.user);
           }
           logDesktopAuth('auth.recover.ok', {
-            tokenLength: payload.token.length,
-            userId: payload.user?.id ?? null,
+            tokenLength: recoverPayload.token.length,
+            userId: recoverPayload.user?.id ?? null,
           });
-          return payload.user ?? null;
+          return recoverPayload.user ?? null;
         }
       } catch (error) {
         const err = error as Error & { status?: number; code?: string };
@@ -918,11 +663,14 @@ export const anilistApi = {
     };
 
     try {
-      const user = await apiRequest<AniListUser>('/api/anilist/me');
+      const user = await apiRequest<AniListUser>('/api/anilist/me', { signal: options?.signal });
       writeCachedUser(this.token, user);
       logDesktopAuth('auth.user.ok', { id: user?.id ?? null });
       return user;
     } catch (e) {
+      if (e instanceof Error && e.name === 'AbortError') {
+        throw e;
+      }
       console.error('AniList profile fetch failed:', e);
       const err = e as Error & { status?: number; code?: string };
       const message = err?.message?.toLowerCase?.() || '';
@@ -959,44 +707,58 @@ export const anilistApi = {
     }
   },
 
-  async getUserStats(userId: number) {
+  async getUserStats(_userId: number, options?: { signal?: AbortSignal }) {
     if (this.token === DEMO_TOKEN) return MOCK_STATS.User;
-    return await apiRequest<unknown>('/api/library/stats');
+    return await apiRequest<unknown>('/api/library/stats', { signal: options?.signal });
   },
 
-  async getUserActivity(userId: number) {
+  async getUserActivity(_userId: number, options?: { signal?: AbortSignal }) {
     if (this.token === DEMO_TOKEN) return MOCK_ACTIVITY.Page.activities;
-    return await apiRequest<unknown>('/api/anilist/activity');
+    return await apiRequest<unknown>('/api/anilist/activity', { signal: options?.signal });
   },
 
-  async getFullUserLibrary(userId: number): Promise<AniListLibraryResponse> {
+  async getFullUserLibrary(
+    _userId: number,
+    options?: { signal?: AbortSignal },
+  ): Promise<AniListLibraryResponse> {
     if (this.token === DEMO_TOKEN) return MOCK_LIBRARY.MediaListCollection as AniListLibraryResponse;
-    return await apiRequest<AniListLibraryResponse>('/api/library');
+    return await apiRequest<AniListLibraryResponse>('/api/library', { signal: options?.signal });
   },
 
   async getUserReadingList(
-    userId: number,
+    _userId: number,
+    options?: { signal?: AbortSignal },
   ): Promise<AniListLibraryEntry[]> {
     if (this.token === DEMO_TOKEN) {
-       return MOCK_LIBRARY.MediaListCollection.lists.flatMap((l) => l.entries);
+      return MOCK_LIBRARY.MediaListCollection.lists.flatMap((l) => l.entries);
     }
-    const data = await apiRequest<AniListLibraryResponse>('/api/library?status=CURRENT');
+    const data = await apiRequest<AniListLibraryResponse>('/api/library?status=CURRENT', {
+      signal: options?.signal,
+    });
     if (!data?.lists) return [];
     return data.lists.flatMap((l) => l.entries);
   },
 
-  async getNotifications(): Promise<Notification[]> {
-     if (this.token === DEMO_TOKEN) return [];
-     if (!this.token) return [];
-     try {
-       return await apiRequest<Notification[]>('/api/anilist/notifications');
-     } catch (e) {
-       console.error("Failed to fetch notifications", e);
-       return [];
-     }
+  async getNotifications(options?: { signal?: AbortSignal }): Promise<Notification[]> {
+    if (this.token === DEMO_TOKEN) return [];
+    if (!this.token) return [];
+    try {
+      return await apiRequest<Notification[]>('/api/anilist/notifications', {
+        signal: options?.signal,
+      });
+    } catch (e) {
+      if (e instanceof Error && e.name === 'AbortError') throw e;
+      console.error('Failed to fetch notifications', e);
+      return [];
+    }
   },
 
-  async search(query: string, page = 1, filters: SearchFilters = {}): Promise<Series[]> {
+  async search(
+    query: string,
+    page = 1,
+    filters: SearchFilters = {},
+    options?: { signal?: AbortSignal },
+  ): Promise<Series[]> {
     const params = new URLSearchParams();
     params.set('query', query || '');
     params.set('page', page.toString());
@@ -1007,27 +769,41 @@ export const anilistApi = {
     if (filters.country && filters.country !== 'All') params.set('country', filters.country);
     if (filters.sort) params.set('sort', filters.sort);
 
-    const data = await apiRequest<AniListMediaListResponse>(`/api/anilist/search?${params.toString()}`);
+    const data = await apiRequest<AniListMediaListResponse>(
+      `/api/anilist/search?${params.toString()}`,
+      { signal: options?.signal },
+    );
     return data.media.map(this.mapMediaToSeries);
   },
 
-  async getTrending(page = 1): Promise<Series[]> {
-    const data = await apiRequest<AniListMediaListResponse>(`/api/anilist/trending?page=${page}`);
+  async getTrending(page = 1, options?: { signal?: AbortSignal }): Promise<Series[]> {
+    const data = await apiRequest<AniListMediaListResponse>(
+      `/api/anilist/trending?page=${page}`,
+      { signal: options?.signal },
+    );
     return data.media.map(this.mapMediaToSeries);
   },
 
-  async getPopular(page = 1): Promise<Series[]> {
-    const data = await apiRequest<AniListMediaListResponse>(`/api/anilist/popular?page=${page}`);
+  async getPopular(page = 1, options?: { signal?: AbortSignal }): Promise<Series[]> {
+    const data = await apiRequest<AniListMediaListResponse>(
+      `/api/anilist/popular?page=${page}`,
+      { signal: options?.signal },
+    );
     return data.media.map(this.mapMediaToSeries);
   },
 
-  async getTopRated(page = 1): Promise<Series[]> {
-    const data = await apiRequest<AniListMediaListResponse>(`/api/anilist/top-rated?page=${page}`);
+  async getTopRated(page = 1, options?: { signal?: AbortSignal }): Promise<Series[]> {
+    const data = await apiRequest<AniListMediaListResponse>(
+      `/api/anilist/top-rated?page=${page}`,
+      { signal: options?.signal },
+    );
     return data.media.map(this.mapMediaToSeries);
   },
 
-  async getDetails(id: number): Promise<SeriesDetails> {
-    const media = await apiRequest<AniListMediaDetails>(`/api/anilist/media/${id}`);
+  async getDetails(id: number, options?: { signal?: AbortSignal }): Promise<SeriesDetails> {
+    const media = await apiRequest<AniListMediaDetails>(`/api/anilist/media/${id}`, {
+      signal: options?.signal,
+    });
 
     if (this.token === DEMO_TOKEN && !media.mediaListEntry) {
        const mockEntry = MOCK_LIBRARY_ENTRIES.find(e => e.media.id === id);
@@ -1050,18 +826,22 @@ export const anilistApi = {
       staff.find((edge) => edge.role?.toLowerCase().includes('story'))?.node?.name?.full || 'Unknown';
     const artist =
       staff.find((edge) => edge.role?.toLowerCase().includes('art'))?.node?.name?.full || 'Unknown';
-    const staffMembers = staff.map((edge) => ({
-      id: edge.node?.id,
-      name: edge.node?.name?.full || 'Unknown',
-      role: edge.role || undefined,
-      image: edge.node?.image?.large || edge.node?.image?.medium || undefined,
-    }));
-    const characters = (media.characters?.edges || []).map((edge) => ({
-      id: edge.node?.id,
-      name: edge.node?.name?.full || 'Unknown',
-      role: edge.role || undefined,
-      image: edge.node?.image?.large || edge.node?.image?.medium || undefined,
-    }));
+    const staffMembers = staff
+      .filter((edge) => typeof edge.node?.id === 'number')
+      .map((edge) => ({
+        id: edge.node!.id as number,
+        name: edge.node?.name?.full || 'Unknown',
+        role: edge.role || undefined,
+        image: edge.node?.image?.large || edge.node?.image?.medium || undefined,
+      }));
+    const characters = (media.characters?.edges || [])
+      .filter((edge) => typeof edge.node?.id === 'number')
+      .map((edge) => ({
+        id: edge.node!.id as number,
+        name: edge.node?.name?.full || 'Unknown',
+        role: edge.role || undefined,
+        image: edge.node?.image?.large || edge.node?.image?.medium || undefined,
+      }));
     const description = media.description?.replace(/<br>/g, '\n').replace(/<[^>]*>?/gm, '') || 'No description available.';
 
     const recs: Series[] =
@@ -1107,16 +887,16 @@ export const anilistApi = {
 
     return {
       id: media.id.toString(),
-      title: media.title.english || media.title.romaji,
+      title: media.title.english || media.title.romaji || 'Untitled',
       image: media.coverImage?.extraLarge || media.coverImage?.large || media.coverImage?.medium || '',
-      bannerImage: media.bannerImage,
-      status: media.status,
+      bannerImage: media.bannerImage ?? undefined,
+      status: media.status || 'Unknown',
       rating: media.averageScore ? (media.averageScore / 10).toFixed(1) : 'N/A',
       latestChapter: latestChapterText,
       recentChapters,
       updatedAt: media.updatedAt,
       type: media.format === 'MANGA' ? 'Manga' : 'Manhwa', 
-      genres: media.genres,
+      genres: media.genres ?? [],
       description: description,
       author,
       artist,
@@ -1126,7 +906,7 @@ export const anilistApi = {
       source: 'AniList',
       recommendations: recs,
       userListStatus,
-      nextAiringEpisode: media.nextAiringEpisode,
+      nextAiringEpisode: media.nextAiringEpisode ?? undefined,
       format: media.format || null,
       countryOfOrigin: media.countryOfOrigin || null,
       averageScore: media.averageScore ?? null,
@@ -1154,13 +934,13 @@ export const anilistApi = {
     };
   },
 
-  async updateProgress(mediaId: number, progress: number) {
+  async updateProgress(mediaId: number, progress: number, options?: { onlyAdvance?: boolean }) {
     if (this.token === DEMO_TOKEN) return true;
-    if (!this.token) return;
     try {
       await apiRequest<unknown>(`/api/library/${mediaId}`, {
         method: 'PUT',
-        body: JSON.stringify({ progress }),
+        // AniList counts whole chapters, so 12.5 is chapter 12.
+        body: JSON.stringify({ progress: Math.floor(progress), ...options }),
       });
       return true;
     } catch (e) {
@@ -1170,7 +950,6 @@ export const anilistApi = {
 
   async updateStatus(mediaId: number, status: string) {
     if (this.token === DEMO_TOKEN) return true;
-    if (!this.token) return;
     try {
       await apiRequest<unknown>(`/api/library/${mediaId}`, {
         method: 'PUT',
@@ -1184,13 +963,29 @@ export const anilistApi = {
 
   async updateEntry(variables: Record<string, unknown>) {
     if (this.token === DEMO_TOKEN) return true;
-    if (!this.token) return;
     try {
       const { mediaId, ...payload } = variables;
+      if (typeof payload.progress === 'number') payload.progress = Math.floor(payload.progress);
       await apiRequest<unknown>(`/api/library/${mediaId}`, {
         method: 'PUT',
         body: JSON.stringify(payload),
       });
+      return true;
+    } catch (e) {
+      console.error(e);
+      return false;
+    }
+  },
+
+  /** Everything kept on this device, whether or not an account is connected. */
+  async getDeviceLibrary(options?: { signal?: AbortSignal }): Promise<AniListLibraryResponse> {
+    return apiRequest<AniListLibraryResponse>('/api/library', { signal: options?.signal, asDevice: true });
+  },
+
+  async removeEntry(mediaId: number) {
+    if (this.token === DEMO_TOKEN) return true;
+    try {
+      await apiRequest<unknown>(`/api/library/${mediaId}`, { method: 'DELETE' });
       return true;
     } catch (e) {
       console.error(e);
@@ -1223,67 +1018,6 @@ export const anilistApi = {
     }
   },
 
-  async request(query: string, variables: Record<string, unknown>, retries = 3) {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-    };
-    
-    if (this.token && this.token !== DEMO_TOKEN) {
-      headers['Authorization'] = `Bearer ${this.token}`;
-    }
-
-    for (let i = 0; i < retries; i++) {
-      try {
-        const response = await fetch(ANILIST_API, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ query, variables }),
-        });
-
-        // Handle Rate Limiting (429)
-        if (response.status === 429) {
-          const retryAfter = response.headers.get('Retry-After');
-          const waitTime = retryAfter ? parseInt(retryAfter, 10) * 1000 : 2000;
-          
-          if (i < retries - 1) {
-            await new Promise(r => setTimeout(r, waitTime));
-            continue;
-          }
-        }
-
-        if (!response.ok) {
-           const text = await response.text();
-           try {
-             const json = JSON.parse(text);
-             if (json.errors) throw new Error(json.errors[0].message);
-           } catch (e: unknown) {
-             const message = e instanceof Error ? e.message : null;
-             throw new Error(message || `API Error: ${response.status} ${response.statusText}`);
-           }
-        }
-
-        const json = await response.json();
-        if (json.errors) throw new Error(json.errors[0].message);
-        return json.data;
-
-      } catch (error: unknown) {
-        // Retry on network errors or 5xx server errors
-        const message = error instanceof Error ? error.message : '';
-        const name = error instanceof Error ? error.name : '';
-        const isNetworkError = name === 'TypeError' || message.includes('NetworkError') || message.includes('fetch');
-        
-        if (isNetworkError && i < retries - 1) {
-          // Exponential backoff: 1s, 2s, 4s
-          await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));
-          continue;
-        }
-        
-        throw error;
-      }
-    }
-  },
-
   mapMediaToSeries(media: AniListMediaSummary): Series {
     let statusText = 'N/A';
     const recentChapters: {name: string, date: string}[] = [];
@@ -1306,18 +1040,18 @@ export const anilistApi = {
 
     return {
       id: media.id.toString(),
-      title: media.title.english || media.title.romaji,
+      title: media.title.english || media.title.romaji || 'Untitled',
       image: media.coverImage?.extraLarge || media.coverImage?.large || media.coverImage?.medium || '',
-      bannerImage: media.bannerImage, 
+      bannerImage: media.bannerImage ?? undefined,
       status: media.status || 'Unknown',
       rating: media.averageScore ? (media.averageScore / 10).toFixed(1) : 'N/A',
       latestChapter: statusText, 
       recentChapters: recentChapters,
       updatedAt: media.updatedAt,
       type: media.format === 'MANGA' ? 'Manga' : 'Manhwa',
-      genres: media.genres,
+      genres: media.genres ?? [],
       source: 'AniList',
-      nextAiringEpisode: media.nextAiringEpisode
+      nextAiringEpisode: media.nextAiringEpisode ?? undefined
     };
   }
 };

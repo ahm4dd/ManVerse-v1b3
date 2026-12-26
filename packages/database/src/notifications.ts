@@ -14,8 +14,8 @@ export function getProviderReleaseState(
 ): ProviderReleaseState | null {
   const db = getDatabase();
   const row = db
-    .prepare('SELECT * FROM provider_release_state WHERE provider_manga_id = ?')
-    .get(providerMangaId) as ProviderReleaseState | undefined;
+    .query('SELECT * FROM provider_release_state WHERE provider_manga_id = ?')
+    .get<ProviderReleaseState>(providerMangaId);
   return row ?? null;
 }
 
@@ -28,48 +28,41 @@ export function upsertProviderReleaseState(input: {
 }): ProviderReleaseState {
   const db = getDatabase();
   const now = Math.floor(Date.now() / 1000);
-  const params = {
-    $provider_manga_id: input.providerMangaId,
-    $last_chapter: input.lastChapter ?? null,
-    $last_title: input.lastTitle ?? null,
-    $last_seen_at: input.lastSeenAt ?? now,
-    $last_checked_at: input.lastCheckedAt ?? now,
-  };
-
-  const insert = db.prepare(`
-    INSERT OR IGNORE INTO provider_release_state (
-      provider_manga_id,
-      last_chapter,
-      last_title,
-      last_checked_at,
-      last_seen_at
-    ) VALUES (
-      $provider_manga_id,
-      $last_chapter,
-      $last_title,
-      $last_checked_at,
-      $last_seen_at
-    )
-  `);
-
-  const update = db.prepare(`
-    UPDATE provider_release_state SET
-      last_chapter = $last_chapter,
-      last_title = $last_title,
-      last_checked_at = $last_checked_at,
-      last_seen_at = $last_seen_at
-    WHERE provider_manga_id = $provider_manga_id
-  `);
-
-  const tx = db.transaction(() => {
-    insert.run(params);
-    update.run(params);
-  });
-
-  tx();
+  const has = <K extends keyof typeof input>(key: K): number =>
+    input[key] !== undefined ? 1 : 0;
 
   const row = db
-    .prepare('SELECT * FROM provider_release_state WHERE provider_manga_id = ?')
-    .get(input.providerMangaId) as ProviderReleaseState | undefined;
+    .query(
+      `INSERT INTO provider_release_state (
+        provider_manga_id,
+        last_chapter,
+        last_title,
+        last_checked_at,
+        last_seen_at
+      ) VALUES (
+        $provider_manga_id,
+        $last_chapter,
+        $last_title,
+        $last_checked_at,
+        $last_seen_at
+      )
+      ON CONFLICT(provider_manga_id) DO UPDATE SET
+        last_chapter = CASE WHEN $has_last_chapter = 1 THEN excluded.last_chapter ELSE provider_release_state.last_chapter END,
+        last_title = CASE WHEN $has_last_title = 1 THEN excluded.last_title ELSE provider_release_state.last_title END,
+        last_checked_at = excluded.last_checked_at,
+        last_seen_at = CASE WHEN $has_last_seen_at = 1 THEN excluded.last_seen_at ELSE provider_release_state.last_seen_at END
+      RETURNING *`,
+    )
+    .get<ProviderReleaseState>({
+      $provider_manga_id: input.providerMangaId,
+      $last_chapter: input.lastChapter ?? null,
+      $last_title: input.lastTitle ?? null,
+      $last_seen_at: input.lastSeenAt ?? now,
+      $last_checked_at: input.lastCheckedAt ?? now,
+      $has_last_chapter: has('lastChapter'),
+      $has_last_title: has('lastTitle'),
+      $has_last_seen_at: has('lastSeenAt'),
+    });
+
   return row as ProviderReleaseState;
 }

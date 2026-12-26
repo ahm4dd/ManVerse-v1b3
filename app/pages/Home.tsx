@@ -1,18 +1,18 @@
-import React, { useEffect, useState, useRef, useMemo } from 'react';
+import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
+import { useContinueReading } from '../hooks/useContinueReading';
+import { resumeReading, openSeries } from '../lib/resume';
 import { Series } from '../types';
 import { api } from '../lib/api';
 import { anilistApi, SearchFilters as ISearchFilters } from '../lib/anilist';
-import { history } from '../lib/history';
 import SeriesCard from '../components/SeriesCard';
-import HeroCarousel from '../components/HeroCarousel';
+import Deck from '../components/Deck';
 import LoginBanner from '../components/LoginBanner';
-import HistoryCard from '../components/HistoryCard';
 import SidebarList from '../components/SidebarList';
 import ProviderStatusPills from '../components/ProviderStatusPills';
 import ProviderHealthPanel from '../components/ProviderHealthPanel';
 import { FilterState } from '../components/SearchFilters';
-import { motion } from 'framer-motion';
-import { SortIcon } from '../components/Icons';
+import LiquidPill from '../components/LiquidPill';
+import { SortIcon, SearchIcon } from '../components/Icons';
 import {
   Providers,
   type ProviderType,
@@ -22,7 +22,6 @@ import {
   providerBaseUrl,
   providerShortLabel,
 } from '../lib/providers';
-import { useMediaQuery } from '../lib/useMediaQuery';
 import { useScraperStatus } from '../lib/useScraperStatus';
 import {
   getProviderErrorInfo,
@@ -30,8 +29,7 @@ import {
   type ProviderSearchStatus,
 } from '../lib/provider-status';
 import type { View } from '../lib/navigation';
-import { useGsapReveal } from '../hooks/useGsapReveal';
-import type { ContinueItem, HomeTab } from './home/types';
+import type { HomeTab } from './home/types';
 import {
   ACTIVE_WINDOW_MS,
   HOME_STATE_KEY,
@@ -44,13 +42,38 @@ import { parseChapterNumber, sortProviderSearchResults } from './home/utils';
 
 interface HomeProps {
   onNavigate: (view: View, data?: unknown) => void;
-  user?: { id: number } | null;
+  user?: { id?: number } | null;
   // Global Search Props
   globalSearchQuery: string;
   globalFilters: FilterState;
   globalSearchSource: Source;
   toggleFilters: () => void;
+  active?: boolean;
 }
+
+interface SavedHome {
+  trending?: Series[];
+  popular?: Series[];
+  topRated?: Series[];
+  activeTab?: HomeTab;
+  tabPages?: { Newest: number; Popular: number; TopRated: number };
+  tabHasMore?: { Newest: boolean; Popular: boolean; TopRated: boolean };
+  tabPageCache?: Record<string, Record<number, Series[]>>;
+  searchResults?: Series[];
+  searchPage?: number;
+  searchHasMore?: boolean;
+  searchPageCache?: Record<string, Record<number, Series[]>>;
+  searchContextKey?: string;
+}
+
+const readSavedHome = (): SavedHome => {
+  try {
+    return (JSON.parse(sessionStorage.getItem(HOME_STATE_KEY) ?? '{}') as SavedHome | null) ?? {};
+  } catch {
+    // Unreadable state is the same as none: the page loads fresh.
+    return {};
+  }
+};
 
 const Home: React.FC<HomeProps> = ({ 
   onNavigate, 
@@ -58,73 +81,22 @@ const Home: React.FC<HomeProps> = ({
   globalSearchQuery,
   globalFilters,
   globalSearchSource,
-  toggleFilters
+  toggleFilters,
+  active = true,
 }) => {
-  // Data States
-  const [trending, setTrending] = useState<Series[]>([]); // Newest
-  const [popular, setPopular] = useState<Series[]>([]);   // Popular
-  const [topRated, setTopRated] = useState<Series[]>([]); // Top Rated
-  const [searchResults, setSearchResults] = useState<Series[]>([]); // Search Results
-  
-  const [continueReading, setContinueReading] = useState<ContinueItem[]>([]);
-  const [recentReads, setRecentReads] = useState<ContinueItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  
-  // View/Filter States for default view
-  const [activeTab, setActiveTab] = useState<HomeTab>('Newest');
-  const [tabPages, setTabPages] = useState({ Newest: 1, Popular: 1, TopRated: 1 });
-  const [tabHasMore, setTabHasMore] = useState({ Newest: true, Popular: true, TopRated: true });
-  const [tabLoadingMore, setTabLoadingMore] = useState({ Newest: false, Popular: false, TopRated: false });
-  const [searchPage, setSearchPage] = useState(1);
-  const [searchHasMore, setSearchHasMore] = useState(true);
-  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
-  const [searchPendingProviders, setSearchPendingProviders] = useState(0);
-  const [searchProviderStatuses, setSearchProviderStatuses] = useState<
-    Record<ProviderType, ProviderSearchStatus>
-  >({});
-  const [searchProviderErrors, setSearchProviderErrors] = useState<
-    Record<ProviderType, ProviderErrorInfo>
-  >({});
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const [homeHydrated, setHomeHydrated] = useState(false);
-  const [pageInput, setPageInput] = useState('1');
-  const searchPageCacheRef = useRef<Record<string, Record<number, Series[]>>>({});
-  const tabPageCacheRef = useRef<Record<string, Record<number, Series[]>>>({
-    Newest: {},
-    Popular: {},
-    TopRated: {},
-  });
-
-  // Drag Constraints for History
-  const continueHistoryRef = useRef<HTMLDivElement>(null);
-  const recentHistoryRef = useRef<HTMLDivElement>(null);
-  const [continueHistoryWidth, setContinueHistoryWidth] = useState(0);
-  const [recentHistoryWidth, setRecentHistoryWidth] = useState(0);
-  const [suppressContinueClick, setSuppressContinueClick] = useState(false);
-  const [suppressRecentClick, setSuppressRecentClick] = useState(false);
-  const continueClickTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const recentClickTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const prefetchCacheRef = useRef<Record<string, number>>({});
-  const searchAllProvidersTokenRef = useRef(0);
-
-  const scrollYRef = useRef(0);
-  const restoredSearchKeyRef = useRef<string | null>(null);
-  const isPhoneLayout = useMediaQuery('(max-width: 768px)');
-  const pageRef = useRef<HTMLDivElement | null>(null);
-
   // Check if filters are active (dirty)
-  const isFiltersDirty = 
-    globalFilters.format !== 'All' || 
-    globalFilters.status !== 'All' || 
-    globalFilters.genre !== 'All' || 
-    globalFilters.country !== 'All' || 
-    globalFilters.sort !== 'Popularity';
+  const isProviderSearchSource =
+    globalSearchSource === 'AllProviders' || isProviderSource(globalSearchSource);
+  const defaultSortForSource = isProviderSearchSource ? 'Relevance' : 'Popularity';
+  const isFiltersDirty =
+    globalFilters.format !== 'All' ||
+    globalFilters.status !== 'All' ||
+    globalFilters.genre !== 'All' ||
+    globalFilters.country !== 'All' ||
+    globalFilters.sort !== defaultSortForSource;
 
   // Discovery Mode enabled if there is a search query OR GLOBAL filters are applied
   const isDiscoveryMode = globalSearchQuery.length > 0 || isFiltersDirty;
-  const showProviderHealth =
-    isDiscoveryMode && (globalSearchSource === 'AllProviders' || isProviderSource(globalSearchSource));
-  const { health: scraperHealth, queue: scraperQueue } = useScraperStatus(showProviderHealth);
   const searchContextKey = useMemo(() => {
     return JSON.stringify({
       q: globalSearchQuery.trim(),
@@ -132,6 +104,73 @@ const Home: React.FC<HomeProps> = ({
       s: globalSearchSource,
     });
   }, [globalSearchQuery, globalFilters, globalSearchSource]);
+
+  // What the page last showed, so coming back to it is instant.
+  const [saved] = useState(readSavedHome);
+  const canRestoreSearch = Boolean(
+    saved.searchContextKey === searchContextKey && Array.isArray(saved.searchResults),
+  );
+  const canRestoreDefault = Boolean(
+    !isDiscoveryMode &&
+      (saved.trending?.length || saved.popular?.length || saved.topRated?.length),
+  );
+
+  // Data States
+  const [trending, setTrending] = useState<Series[]>(() => saved.trending ?? []); // Newest
+  const [popular, setPopular] = useState<Series[]>(() => saved.popular ?? []);   // Popular
+  const [topRated, setTopRated] = useState<Series[]>(() => saved.topRated ?? []); // Top Rated
+  const [searchResults, setSearchResults] = useState<Series[]>(() =>
+    canRestoreSearch ? (saved.searchResults ?? []) : [],
+  ); // Search Results
+  
+  const { tracked: continueReading, onDevice: recentReads } = useContinueReading(user);
+  const [loading, setLoading] = useState(() => !(canRestoreSearch || canRestoreDefault));
+  
+  // View/Filter States for default view
+  const [activeTab, setActiveTab] = useState<HomeTab>(() => saved.activeTab ?? 'Newest');
+  const [tabPages, setTabPages] = useState(
+    () => saved.tabPages ?? { Newest: 1, Popular: 1, TopRated: 1 },
+  );
+  const [tabHasMore, setTabHasMore] = useState(
+    () => saved.tabHasMore ?? { Newest: true, Popular: true, TopRated: true },
+  );
+  const [tabLoadingMore, setTabLoadingMore] = useState({ Newest: false, Popular: false, TopRated: false });
+  const [searchPage, setSearchPage] = useState(() => (canRestoreSearch ? (saved.searchPage || 1) : 1));
+  const [searchHasMore, setSearchHasMore] = useState(() =>
+    canRestoreSearch ? (saved.searchHasMore ?? true) : true,
+  );
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  const [searchPendingProviders, setSearchPendingProviders] = useState(0);
+  const [searchProviderStatuses, setSearchProviderStatuses] = useState<
+    Partial<Record<ProviderType, ProviderSearchStatus>>
+  >({});
+  const [searchProviderErrors, setSearchProviderErrors] = useState<
+    Partial<Record<ProviderType, ProviderErrorInfo>>
+  >({});
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [pageInput, setPageInput] = useState('1');
+  const searchPageCacheRef = useRef<Record<string, Record<number, Series[]>>>(
+    canRestoreSearch && saved.searchPageCache ? saved.searchPageCache : {},
+  );
+  const tabPageCacheRef = useRef<Record<string, Record<number, Series[]>>>(
+    saved.tabPageCache ?? {
+      Newest: saved.trending?.length ? { 1: saved.trending } : {},
+      Popular: saved.popular?.length ? { 1: saved.popular } : {},
+      TopRated: saved.topRated?.length ? { 1: saved.topRated } : {},
+    },
+  );
+
+  const prefetchCacheRef = useRef<Record<string, number>>({});
+  const searchAllProvidersTokenRef = useRef(0);
+  const searchAbortControllerRef = useRef<AbortController | null>(null);
+  const defaultLoadInFlightRef = useRef(false);
+
+  const gridRef = useRef<HTMLDivElement>(null);
+  const restoredSearchKeyRef = useRef<string | null>(canRestoreSearch ? searchContextKey : null);
+
+  const showProviderHealth =
+    isDiscoveryMode && (globalSearchSource === 'AllProviders' || isProviderSource(globalSearchSource));
+  const { health: scraperHealth, queue: scraperQueue } = useScraperStatus(showProviderHealth);
   const activeProviderIds = useMemo(() => {
     if (globalSearchSource === 'AllProviders') {
       return allProviderOptions
@@ -165,99 +204,19 @@ const Home: React.FC<HomeProps> = ({
       providerStatusList.filter((provider) => provider.status === 'failed' && provider.error),
     [providerStatusList],
   );
-  useGsapReveal(pageRef, {
-    dependencies: [isDiscoveryMode, loading, activeTab, searchContextKey],
-  });
-
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onScroll = () => {
-      scrollYRef.current = window.scrollY;
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    if (!isDiscoveryMode && trending.length === 0) {
+      void loadDefaultData();
+    }
   }, []);
 
-  useEffect(() => {
+  const hasPendingPersistRef = useRef(false);
+  const isFirstPersistEffectRef = useRef(true);
+  const persistHomeStateRef = useRef<() => void>(() => {});
+  const persistTimerRef = useRef<number | null>(null);
+
+  persistHomeStateRef.current = () => {
     if (typeof window === 'undefined') return;
-    let cancelled = false;
-
-    const hydrate = async () => {
-      const raw = sessionStorage.getItem(HOME_STATE_KEY);
-      if (!raw) {
-        if (!isDiscoveryMode) {
-          await loadDefaultData();
-        }
-        if (!cancelled) setHomeHydrated(true);
-        return;
-      }
-
-      try {
-        const saved = JSON.parse(raw);
-        const canRestoreSearch =
-          saved.searchContextKey === searchContextKey && Array.isArray(saved.searchResults);
-        const canRestoreDefault =
-          !isDiscoveryMode &&
-          (Array.isArray(saved.trending) ||
-            Array.isArray(saved.popular) ||
-            Array.isArray(saved.topRated));
-        if (saved?.activeTab) {
-          setActiveTab(saved.activeTab);
-        }
-        if (Array.isArray(saved.trending)) setTrending(saved.trending);
-        if (Array.isArray(saved.popular)) setPopular(saved.popular);
-        if (Array.isArray(saved.topRated)) setTopRated(saved.topRated);
-        if (saved.tabPages) setTabPages(saved.tabPages);
-        if (saved.tabHasMore) setTabHasMore(saved.tabHasMore);
-        if (saved.tabPageCache) {
-          tabPageCacheRef.current = saved.tabPageCache;
-        }
-
-        if (canRestoreSearch) {
-          setSearchResults(saved.searchResults);
-          setSearchPage(saved.searchPage || 1);
-          setSearchHasMore(saved.searchHasMore ?? true);
-          if (saved.searchPageCache) {
-            searchPageCacheRef.current = saved.searchPageCache;
-          }
-          restoredSearchKeyRef.current = searchContextKey;
-        }
-
-        const targetScroll = isDiscoveryMode
-          ? saved.searchScrollY ?? saved.scrollY
-          : saved.scrollY;
-        if (typeof targetScroll === 'number') {
-          requestAnimationFrame(() => window.scrollTo(0, targetScroll));
-        }
-
-        if (!isDiscoveryMode && (!saved.trending || saved.trending.length === 0)) {
-          await loadDefaultData();
-        }
-
-        if (canRestoreSearch || canRestoreDefault) {
-          setLoading(false);
-        }
-      } catch {
-        if (!isDiscoveryMode) {
-          await loadDefaultData();
-        }
-      } finally {
-        if (!cancelled) setHomeHydrated(true);
-      }
-    };
-
-    void hydrate();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    loadContinueReading();
-  }, [user]);
-
-  const persistHomeState = () => {
-    if (typeof window === 'undefined' || !homeHydrated) return;
     const payload = {
       activeTab,
       trending,
@@ -271,8 +230,6 @@ const Home: React.FC<HomeProps> = ({
       searchHasMore,
       searchPageCache: searchPageCacheRef.current,
       searchContextKey,
-      scrollY: scrollYRef.current,
-      searchScrollY: isDiscoveryMode ? scrollYRef.current : undefined,
     };
     try {
       sessionStorage.setItem(HOME_STATE_KEY, JSON.stringify(payload));
@@ -282,10 +239,28 @@ const Home: React.FC<HomeProps> = ({
   };
 
   useEffect(() => {
-    if (!homeHydrated) return;
-    persistHomeState();
+    if (isFirstPersistEffectRef.current) {
+      isFirstPersistEffectRef.current = false;
+      return;
+    }
+    hasPendingPersistRef.current = true;
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      hasPendingPersistRef.current = false;
+      persistHomeStateRef.current();
+    }, 400);
     return () => {
-      persistHomeState();
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      if (hasPendingPersistRef.current) {
+        hasPendingPersistRef.current = false;
+        persistHomeStateRef.current();
+      }
     };
   }, [
     activeTab,
@@ -299,7 +274,6 @@ const Home: React.FC<HomeProps> = ({
     searchHasMore,
     searchContextKey,
     isDiscoveryMode,
-    homeHydrated,
   ]);
 
   useEffect(() => {
@@ -314,6 +288,14 @@ const Home: React.FC<HomeProps> = ({
 
   useEffect(() => {
     if (continueReading.length === 0 || isDiscoveryMode) return;
+    const isCoarsePointer =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+    const saveData =
+      typeof navigator !== 'undefined' &&
+      Boolean((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData);
+    if (isCoarsePointer || saveData) return;
+
     let cancelled = false;
 
     const now = Date.now();
@@ -368,49 +350,8 @@ const Home: React.FC<HomeProps> = ({
     };
   }, [continueReading, isDiscoveryMode]);
 
-  // Update drag constraints when history changes
-  useEffect(() => {
-     if (continueHistoryRef.current) {
-        setContinueHistoryWidth(continueHistoryRef.current.scrollWidth - continueHistoryRef.current.offsetWidth);
-     }
-  }, [continueReading]);
-
-  useEffect(() => {
-     if (recentHistoryRef.current) {
-        setRecentHistoryWidth(recentHistoryRef.current.scrollWidth - recentHistoryRef.current.offsetWidth);
-     }
-  }, [recentReads]);
-
-  useEffect(() => {
-    return () => {
-      if (continueClickTimeout.current) clearTimeout(continueClickTimeout.current);
-      if (recentClickTimeout.current) clearTimeout(recentClickTimeout.current);
-    };
-  }, []);
-
-  const handleContinueDragStart = () => {
-    if (continueClickTimeout.current) clearTimeout(continueClickTimeout.current);
-    setSuppressContinueClick(true);
-  };
-
-  const handleContinueDragEnd = () => {
-    if (continueClickTimeout.current) clearTimeout(continueClickTimeout.current);
-    continueClickTimeout.current = setTimeout(() => setSuppressContinueClick(false), 180);
-  };
-
-  const handleRecentDragStart = () => {
-    if (recentClickTimeout.current) clearTimeout(recentClickTimeout.current);
-    setSuppressRecentClick(true);
-  };
-
-  const handleRecentDragEnd = () => {
-    if (recentClickTimeout.current) clearTimeout(recentClickTimeout.current);
-    recentClickTimeout.current = setTimeout(() => setSuppressRecentClick(false), 180);
-  };
-
   // Trigger global search when global props change (Debounced)
   useEffect(() => {
-     if (!homeHydrated) return;
      if (!isDiscoveryMode) {
         setSearchResults([]); 
         setSearchPage(1);
@@ -429,139 +370,53 @@ const Home: React.FC<HomeProps> = ({
      const timer = setTimeout(() => {
         setSearchPage(1);
         setSearchHasMore(true);
-        handleGlobalSearch(1, false);
+        void handleGlobalSearch(1, false);
      }, SEARCH_DEBOUNCE_MS);
 
-     return () => clearTimeout(timer);
-  }, [searchContextKey, isDiscoveryMode, homeHydrated]);
+     return () => {
+        clearTimeout(timer);
+        if (searchAbortControllerRef.current) {
+          searchAbortControllerRef.current.abort();
+          searchAbortControllerRef.current = null;
+        }
+     };
+  }, [searchContextKey, isDiscoveryMode]);
 
   const loadDefaultData = async () => {
+    if (defaultLoadInFlightRef.current) return;
+    defaultLoadInFlightRef.current = true;
     setLoading(true);
     try {
+      const needTopRated = activeTab === 'Top Rated';
       const [trendingData, popularData, topRatedData] = await Promise.all([
-         anilistApi.getTrending(1),
-         anilistApi.getPopular(1),
-         anilistApi.getTopRated(1)
+        anilistApi.getTrending(1),
+        anilistApi.getPopular(1),
+        needTopRated ? anilistApi.getTopRated(1) : Promise.resolve<Series[] | null>(null),
       ]);
-      
+
       setTrending(trendingData);
       setPopular(popularData);
-      setTopRated(topRatedData);
+      if (topRatedData) setTopRated(topRatedData);
       tabPageCacheRef.current = {
         Newest: { 1: trendingData },
         Popular: { 1: popularData },
-        TopRated: { 1: topRatedData },
+        TopRated: topRatedData ? { 1: topRatedData } : {},
       };
       setTabPages({ Newest: 1, Popular: 1, TopRated: 1 });
       setTabHasMore({
         Newest: trendingData.length > 0,
         Popular: popularData.length > 0,
-        TopRated: topRatedData.length > 0,
+        TopRated: topRatedData ? topRatedData.length > 0 : true,
       });
     } catch (e) {
       console.warn("Failed to load default data", e);
     } finally {
+      defaultLoadInFlightRef.current = false;
       setLoading(false);
     }
   };
 
-  const loadContinueReading = async () => {
-    let items: ContinueItem[] = [];
-    let localOnly: ContinueItem[] = [];
-
-    // 1. Get Local History
-    const localHistory = history.get();
-    const localMap = new Map<string, typeof localHistory[0]>();
-    localHistory.forEach(item => {
-      localMap.set(item.seriesId, item);
-      if (item.anilistId) localMap.set(item.anilistId, item);
-      if (item.providerSeriesId) localMap.set(item.providerSeriesId, item);
-      localMap.set(item.seriesTitle.toLowerCase(), item);
-    });
-
-    // 2. Get AniList Data if logged in
-    if (user) {
-      try {
-        const aniListEntries = await anilistApi.getUserReadingList(user.id);
-        items = aniListEntries.map(entry => {
-          const title = entry.media.title.english || entry.media.title.romaji;
-          const aniListId = entry.media.id.toString();
-          
-          const localMatch = localMap.get(aniListId) || localMap.get(title.toLowerCase());
-          
-          let chapterNum: string | number = entry.progress;
-          let chapterId: string | undefined = undefined;
-          let progressSource: 'AniList' | 'Local' = 'AniList';
-          let timestamp = entry.updatedAt * 1000;
-          let providerSeriesId: string | undefined = undefined;
-          let source: Source = 'AniList';
-
-          if (localMatch) {
-             const localNum = parseFloat(localMatch.chapterNumber.replace(/[^0-9.]/g, ''));
-             if (!isNaN(localNum) && localNum >= entry.progress) {
-                 chapterNum = localMatch.chapterNumber;
-                 chapterId = localMatch.chapterId;
-                 progressSource = 'Local';
-                 timestamp = localMatch.timestamp;
-             }
-             providerSeriesId =
-               localMatch.providerSeriesId || (!/^\d+$/.test(localMatch.seriesId) ? localMatch.seriesId : undefined);
-             source = localMatch.source;
-          }
-
-          return {
-            id: aniListId,
-            anilistId: aniListId,
-            providerSeriesId,
-            title: title,
-            image: entry.media.bannerImage || entry.media.coverImage.extraLarge || entry.media.coverImage.large,
-            chapterNumber: chapterNum,
-            chapterId: chapterId,
-            timestamp: timestamp,
-            source,
-            progressSource
-          };
-        });
-      } catch (e) {
-        console.error("Failed to load AniList reading list", e);
-      }
-    }
-
-    // 3. Add any Local History items that were NOT matched in AniList
-    const processedIds = new Set(items.map(i => i.anilistId || i.id));
-    const processedTitles = new Set(items.map(i => i.title.toLowerCase()));
-
-    localHistory.forEach(local => {
-       const key = local.anilistId || local.seriesId;
-       if (processedIds.has(key) || processedTitles.has(local.seriesTitle.toLowerCase())) return;
-       const providerSeriesId =
-         local.providerSeriesId || (!/^\d+$/.test(local.seriesId) ? local.seriesId : undefined);
-       localOnly.push({
-         id: key,
-         anilistId: local.anilistId,
-         providerSeriesId,
-         title: local.seriesTitle,
-         image: local.seriesImage,
-         chapterNumber: local.chapterNumber,
-         chapterId: local.chapterId,
-         timestamp: local.timestamp,
-         source: local.source,
-         progressSource: 'Local'
-       });
-    });
-
-    items.sort((a, b) => b.timestamp - a.timestamp);
-    setContinueReading(items);
-    localOnly.sort((a, b) => b.timestamp - a.timestamp);
-    setRecentReads(localOnly);
-  };
-
-  const searchAllProviders = async (query: string, page = 1) => {
-    if (page !== 1) {
-      setSearchHasMore(false);
-      setSearchLoadingMore(false);
-      return;
-    }
+  const searchAllProviders = async (query: string, page = 1, signal?: AbortSignal) => {
     const trimmed = query.trim();
     if (!trimmed) {
       setSearchResults([]);
@@ -601,23 +456,21 @@ const Home: React.FC<HomeProps> = ({
     }
 
     const merged = new Map<string, Series>();
-    const sortMergedResults = (items: Series[]) =>
-      [...items].sort((a, b) => {
-        const aTrusted = a.source === Providers.AsuraScans ? 1 : 0;
-        const bTrusted = b.source === Providers.AsuraScans ? 1 : 0;
-        if (aTrusted !== bTrusted) return bTrusted - aTrusted;
-        return a.title.localeCompare(b.title);
-      });
+    let anyHasNextPage = false;
 
     await Promise.allSettled(
       providers.map(async (providerId) => {
         try {
-          const meta = await api.searchProviderSeriesMeta(trimmed, providerId, 1);
-          if (searchAllProvidersTokenRef.current !== token) return;
+          const meta = await api.searchProviderSeriesMeta(trimmed, providerId, page, { signal });
+          if (searchAllProvidersTokenRef.current !== token || signal?.aborted) return;
+          if (meta.hasNextPage) anyHasNextPage = true;
           meta.results.forEach((series) => {
             merged.set(`${providerId}:${series.id}`, series);
           });
-          setSearchResults(sortMergedResults(Array.from(merged.values())));
+          setSearchResults(
+            sortProviderSearchResults(Array.from(merged.values()), globalFilters.sort),
+          );
+          setSearchHasMore(anyHasNextPage);
           setSearchProviderStatuses((prev) => ({
             ...prev,
             [providerId]: 'success',
@@ -628,8 +481,13 @@ const Home: React.FC<HomeProps> = ({
             return rest;
           });
         } catch (error) {
-          // Ignore provider failures for aggregated search.
-          if (searchAllProvidersTokenRef.current !== token) return;
+          if (
+            searchAllProvidersTokenRef.current !== token ||
+            signal?.aborted ||
+            (error instanceof Error && error.name === 'AbortError')
+          ) {
+            return;
+          }
           const errorInfo = getProviderErrorInfo(error);
           setSearchProviderStatuses((prev) => ({
             ...prev,
@@ -640,7 +498,7 @@ const Home: React.FC<HomeProps> = ({
             [providerId]: errorInfo,
           }));
         } finally {
-          if (searchAllProvidersTokenRef.current !== token) return;
+          if (searchAllProvidersTokenRef.current !== token || signal?.aborted) return;
           setSearchPendingProviders((prev) => {
             const next = Math.max(prev - 1, 0);
             if (next < totalProviders) {
@@ -655,8 +513,9 @@ const Home: React.FC<HomeProps> = ({
       }),
     );
 
-    if (searchAllProvidersTokenRef.current === token) {
+    if (searchAllProvidersTokenRef.current === token && !signal?.aborted) {
       setSearchPendingProviders(0);
+      setSearchHasMore(anyHasNextPage);
       if (merged.size === 0) {
         setSearchResults([]);
       }
@@ -671,6 +530,13 @@ const Home: React.FC<HomeProps> = ({
       setSearchError(null);
       return;
     }
+    if (searchAbortControllerRef.current) {
+      searchAbortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    searchAbortControllerRef.current = controller;
+    const { signal } = controller;
+
     if (!isProviderSearch) {
       setSearchProviderStatuses({});
       setSearchProviderErrors({});
@@ -691,20 +557,22 @@ const Home: React.FC<HomeProps> = ({
 
       let results: Series[] = [];
       if (globalSearchSource === 'AllProviders') {
-        await searchAllProviders(globalSearchQuery.trim(), page);
+        await searchAllProviders(globalSearchQuery.trim(), page, signal);
         return;
       }
       if (isProviderSource(globalSearchSource)) {
         try {
           setSearchProviderStatuses({ [globalSearchSource]: 'pending' });
           setSearchProviderErrors({});
-          const meta = await api.searchProviderSeriesMeta(globalSearchQuery, globalSearchSource, page);
+          const meta = await api.searchProviderSeriesMeta(globalSearchQuery, globalSearchSource, page, { signal });
+          if (signal.aborted) return;
           results = sortProviderSearchResults(meta.results, globalFilters.sort);
           setSearchResults(results);
           setSearchHasMore(meta.hasNextPage);
           setSearchError(null);
           setSearchProviderStatuses({ [globalSearchSource]: 'success' });
         } catch (error) {
+          if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
           const errorInfo = getProviderErrorInfo(error);
           setSearchResults([]);
           setSearchHasMore(false);
@@ -713,7 +581,8 @@ const Home: React.FC<HomeProps> = ({
           setSearchProviderErrors({ [globalSearchSource]: errorInfo });
         }
       } else {
-        results = await api.searchSeries(globalSearchQuery, globalSearchSource, apiFilters, page);
+        results = await api.searchSeries(globalSearchQuery, globalSearchSource, apiFilters, page, { signal });
+        if (signal.aborted) return;
         setSearchResults(results);
         setSearchHasMore(results.length > 0);
       }
@@ -721,106 +590,18 @@ const Home: React.FC<HomeProps> = ({
         searchPageCacheRef.current[searchContextKey] = {};
       }
       searchPageCacheRef.current[searchContextKey][page] = results;
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      throw error;
     } finally {
-      if (!append) setLoading(false);
-      setSearchLoadingMore(false);
+      if (searchAbortControllerRef.current === controller) {
+        searchAbortControllerRef.current = null;
+      }
+      if (!signal.aborted) {
+        if (!append) setLoading(false);
+        setSearchLoadingMore(false);
+      }
     }
-  };
-
-  useEffect(() => {
-    if (globalSearchSource !== 'AniList') return;
-    const query = globalSearchQuery.trim();
-    if (!query || searchResults.length === 0) return;
-    const key = `search:${query.toLowerCase()}`;
-    const now = Date.now();
-    const last = prefetchCacheRef.current[key] ?? 0;
-    if (now - last <= PREFETCH_TTL_MS) return;
-
-    prefetchCacheRef.current[key] = now;
-    try {
-      sessionStorage.setItem(PREFETCH_CACHE_KEY, JSON.stringify(prefetchCacheRef.current));
-    } catch {
-      // Ignore storage issues
-    }
-
-    const topTitles = searchResults.slice(0, 3).map((item) => item.title).filter(Boolean);
-    const terms = Array.from(new Set([query, ...topTitles])).slice(0, 4);
-    const providers = allProviderOptions
-      .map((provider) => provider.id)
-      .filter((providerId) => providerBaseUrl(providerId));
-
-    providers.forEach((providerId) => {
-      api.prefetchProviderSearch(terms, providerId);
-    });
-  }, [globalSearchSource, globalSearchQuery, searchResults]);
-
-  const handleContinueClick = async (item: ContinueItem) => {
-    const anilistId = item.anilistId || (item.source === 'AniList' ? item.id : undefined);
-
-    try {
-      let providerDetails = null;
-      const provider = isProviderSource(item.source) ? item.source : Providers.AsuraScans;
-      if (item.providerSeriesId) {
-        providerDetails = await api.getSeriesDetails(item.providerSeriesId, provider);
-      } else if (!anilistId && isProviderSource(item.source)) {
-        providerDetails = await api.getSeriesDetails(item.id, provider);
-      } else if (anilistId) {
-        providerDetails = await api.getMappedProviderDetails(anilistId, provider);
-      }
-
-      if (!providerDetails) {
-        onNavigate('details', anilistId || { id: item.id, source: item.source });
-        return;
-      }
-
-      let chapterId = item.chapterId;
-      const targetChapterNum = parseChapterNumber(item.chapterNumber);
-      let resolvedChapterNum = item.chapterNumber;
-
-      if (!chapterId && targetChapterNum !== null) {
-        const matched = providerDetails.chapters.find((chapter) => {
-          const chapterNum = parseChapterNumber(chapter.number);
-          if (chapterNum === null) return false;
-          return Math.abs(chapterNum - targetChapterNum) < 0.01;
-        });
-        if (matched) {
-          chapterId = matched.id;
-          resolvedChapterNum = matched.number;
-        }
-      }
-
-      if (!chapterId) {
-        onNavigate('details', anilistId || { id: item.id, source: item.source });
-        return;
-      }
-
-      const chapterNum = parseChapterNumber(resolvedChapterNum);
-      onNavigate('reader', {
-        chapterId,
-        seriesId: anilistId || item.id,
-        anilistId: anilistId,
-        providerSeriesId: providerDetails.id,
-        providerMangaId: providerDetails.providerMangaId,
-        chapterNumber: chapterNum ?? undefined,
-        chapters: providerDetails.chapters,
-        seriesTitle: item.title,
-        seriesImage: item.image,
-        source: providerDetails.source || item.source,
-        seriesStatus: providerDetails.status,
-      });
-    } catch (e) {
-      console.warn('Failed to resume reading, falling back to details', e);
-      onNavigate('details', anilistId || { id: item.id, source: item.source });
-    }
-  };
-
-  const handleInfoClick = (item?: ContinueItem) => {
-    if (!item) return;
-    const anilistId = item.anilistId || (item.source === 'AniList' ? item.id : undefined);
-    const detailsPayload = isProviderSource(item.source)
-      ? { id: item.id, source: item.source }
-      : anilistId || item.id;
-    onNavigate('details', detailsPayload);
   };
 
   const loadTabPage = async (tab: HomeTab, page: number) => {
@@ -859,6 +640,13 @@ const Home: React.FC<HomeProps> = ({
     }
   };
 
+  const scrollGridIntoViewIfAbove = useCallback(() => {
+    const grid = gridRef.current;
+    if (grid && grid.getBoundingClientRect().top < 0) {
+      grid.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, []);
+
   const handleSearchPageChange = async (page: number) => {
     if (page < 1) return;
     if (searchLoadingMore) return;
@@ -881,10 +669,12 @@ const Home: React.FC<HomeProps> = ({
       } else {
         setSearchHasMore(cache.length > 0);
       }
+      scrollGridIntoViewIfAbove();
       return;
     }
     setSearchLoadingMore(true);
     await handleGlobalSearch(page, false);
+    scrollGridIntoViewIfAbove();
   };
 
   const handleTabPageChange = async (page: number) => {
@@ -892,6 +682,7 @@ const Home: React.FC<HomeProps> = ({
     const tabKey = activeTab === 'Top Rated' ? 'TopRated' : activeTab;
     if (tabLoadingMore[tabKey]) return;
     await loadTabPage(activeTab, page);
+    scrollGridIntoViewIfAbove();
   };
 
   // Determine which list to show based on search or tab
@@ -909,15 +700,22 @@ const Home: React.FC<HomeProps> = ({
   const canLoadMore = isDiscoveryMode ? searchHasMore : tabHasMore[activeTabKey];
   const isLoadingMore = isDiscoveryMode ? searchLoadingMore : tabLoadingMore[activeTabKey];
   const currentPage = isDiscoveryMode ? searchPage : tabPages[activeTabKey];
+
   const canGoPrev = currentPage > 1;
   const canGoFirst = currentPage > 1;
 
+  const prevActiveTabRef = useRef<HomeTab>(activeTab);
   useEffect(() => {
-    if (!homeHydrated) return;
     if (isDiscoveryMode) return;
     const page = tabPages[activeTabKey] || 1;
+    const hasCache = Boolean(tabPageCacheRef.current[activeTabKey]?.[page]?.length);
+    const tabChanged = prevActiveTabRef.current !== activeTab;
+    prevActiveTabRef.current = activeTab;
+    if (hasCache) return;
+    if (!tabChanged && defaultLoadInFlightRef.current) return;
+    if (!tabChanged && activeTab !== 'Top Rated') return;
     void loadTabPage(activeTab, page);
-  }, [activeTab, homeHydrated]);
+  }, [activeTab]);
 
   useEffect(() => {
     setPageInput(String(currentPage));
@@ -936,220 +734,112 @@ const Home: React.FC<HomeProps> = ({
     }
   };
 
+  const handleSeriesClick = useCallback(
+    (item: Series) => {
+      onNavigate(
+        'details',
+        isProviderSource(item.source) ? { id: item.id, source: item.source } : item.id,
+      );
+    },
+    [onNavigate],
+  );
+
+  const piles = useMemo(
+    () =>
+      [
+        {
+          name: 'Continue',
+          items: [...continueReading, ...recentReads]
+            .sort((a, b) => b.timestamp - a.timestamp)
+            .map((item) => {
+              const chapter = parseChapterNumber(item.chapterNumber);
+              const left = item.total && chapter !== null ? item.total - chapter : 0;
+              return {
+                id: item.anilistId || item.id,
+                title: item.title,
+                cover: item.cover,
+                detail: [
+                  chapter ? `Chapter ${chapter}` : 'Not started',
+                  left > 0 && `${left} to go`,
+                  isProviderSource(item.source) && `on ${providerShortLabel(item.source)}`,
+                ]
+                  .filter(Boolean)
+                  .join(', '),
+                action: chapter ? 'Continue' : 'Start',
+                onAct: () => void resumeReading(item, onNavigate),
+                onOpen: () => openSeries(item, onNavigate),
+              };
+            }),
+        },
+        {
+          name: 'Trending',
+          items: trending.slice(0, 20).map((series) => ({
+            id: series.id,
+            title: series.title,
+            cover: series.image,
+            detail: [series.genres?.slice(0, 3).join(', '), series.rating !== 'N/A' && `rated ${series.rating}`].filter(Boolean).join(', '),
+            action: 'Open',
+            onAct: () => onNavigate('details', series.id),
+            onOpen: () => onNavigate('details', series.id),
+          })),
+        },
+      ].filter((pile) => pile.items.length > 0),
+    [continueReading, recentReads, trending, onNavigate],
+  );
+
   return (
     <div
-      ref={pageRef}
-      className="min-h-[100dvh] min-h-app pb-20 px-4 sm:px-6 lg:px-8 max-w-[1800px] mx-auto pt-4 sm:pt-6"
+      className="min-h-app pb-20 px-4 sm:px-6 lg:px-8 max-w-[1600px] mx-auto pt-8"
     >
       
-      {/* 1. Hero Carousel (Only on default view) */}
-      {!isDiscoveryMode && trending.length > 0 && (
-         <motion.div 
-           initial={{ opacity: 0, y: -20 }}
-           animate={{ opacity: 1, y: 0 }}
-           transition={{ duration: 0.6, ease: "easeOut" }}
-           className="mb-8"
-           data-gsap-reveal
-           style={
-             isPhoneLayout
-               ? undefined
-               : { marginTop: 'calc(var(--nav-height, 0px) * -1)' }
-           }
-         >
-           <HeroCarousel 
-              items={trending.slice(0, 5)} 
-              onNavigate={(id) => onNavigate('details', id)} 
-           />
-         </motion.div>
-      )}
-
       {/* 2. Main Layout Grid (Left Content + Right Sidebar) */}
-      <div className="grid grid-cols-1 xl:grid-cols-4 gap-8">
+      <div className="grid grid-cols-1 xl:grid-cols-4 gap-x-14 gap-y-8">
          
          {/* LEFT COLUMN (Main Content) */}
-         <div className="xl:col-span-3 space-y-10">
+         <div className="xl:col-span-3 min-w-0 space-y-14">
 
-            {/* Continue Reading (AniList) */}
-            {continueReading.length > 0 && !isDiscoveryMode && (
-               <motion.div 
-                 initial={{ opacity: 0, y: 20 }}
-                 animate={{ opacity: 1, y: 0 }}
-                 className="mb-8"
-                 data-gsap-reveal
-               >
-                  <div className="mb-5 flex items-end justify-between">
-                     <div>
-                        <h3 className="text-xs font-bold text-gray-500 uppercase tracking-widest mb-1">Your Watchlist</h3>
-                        <h2 className="text-2xl font-bold text-white leading-none">Continue Reading</h2>
-                     </div>
-                     <div className="flex items-center gap-3">
-                        <button
-                          onClick={() => onNavigate('library')}
-                          className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-primary/15 px-3 py-1.5 text-xs font-semibold text-primary shadow-[0_0_12px_rgba(212,175,55,0.15)] transition hover:bg-primary/25 hover:text-white"
-                        >
-                          View library
-                        </button>
-                        <div className="text-xs text-gray-500 font-medium hidden sm:block">
-                          Drag to explore
-                        </div>
-                     </div>
-                  </div>
-                  
-                  <motion.div 
-                    ref={continueHistoryRef} 
-                    className={`-mx-4 px-4 sm:mx-0 sm:px-0 ${
-                      isPhoneLayout
-                        ? 'overflow-x-auto scrollbar-hide snap-x snap-mandatory'
-                        : 'overflow-hidden cursor-grab active:cursor-grabbing'
-                    }`}
-                    style={
-                      isPhoneLayout
-                        ? { WebkitOverflowScrolling: 'touch' }
-                        : undefined
-                    }
-                  >
-                     <motion.div 
-                       drag={isPhoneLayout ? false : "x"}
-                       dragConstraints={
-                         isPhoneLayout
-                           ? undefined
-                           : { right: 0, left: -continueHistoryWidth }
-                       }
-                       onDragStart={isPhoneLayout ? undefined : handleContinueDragStart}
-                       onDragEnd={isPhoneLayout ? undefined : handleContinueDragEnd}
-                       className="flex gap-4 sm:gap-5 w-max py-2" 
-                     >
-                        {continueReading.map((item) => (
-                          <div
-                            key={item.id}
-                            className="w-[85vw] max-w-[320px] sm:w-[320px] aspect-[4/3] sm:aspect-video flex-shrink-0 snap-start"
-                          >
-                              <HistoryCard 
-                                 item={item} 
-                                 onResume={handleContinueClick}
-                                 onInfo={handleInfoClick}
-                                 disableClick={suppressContinueClick}
-                              />
-                          </div>
-                        ))}
-                        <div className="w-[70vw] max-w-[200px] h-[63.75vw] max-h-[240px] sm:w-[150px] sm:aspect-video sm:h-auto flex-shrink-0 snap-start">
-                           <HistoryCard
-                             isViewMore={true}
-                             viewLabel="View Library"
-                             onClick={() => onNavigate('library')}
-                             disableClick={suppressContinueClick}
-                           />
-                        </div>
-                     </motion.div>
-                  </motion.div>
-               </motion.div>
-            )}
-
-            {/* Local Reading History */}
-            {recentReads.length > 0 && !isDiscoveryMode && (
-               <motion.div 
-                 initial={{ opacity: 0, y: 20 }}
-                 animate={{ opacity: 1, y: 0 }}
-                 className="mb-8"
-                 data-gsap-reveal
-               >
-                  <div className="mb-5 flex items-end justify-between">
-                     <div>
-                        <h3 className="text-xs font-bold text-gray-500 uppercase tracking-widest mb-1">Local Progress</h3>
-                        <h2 className="text-2xl font-bold text-white leading-none">Recent Reads</h2>
-                     </div>
-                     <div className="flex items-center gap-3">
-                        <button
-                          onClick={() => onNavigate('recent-reads')}
-                          className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-primary/15 px-3 py-1.5 text-xs font-semibold text-primary shadow-[0_0_12px_rgba(212,175,55,0.15)] transition hover:bg-primary/25 hover:text-white"
-                        >
-                          View recent reads
-                        </button>
-                        <div className="text-xs text-gray-500 font-medium hidden sm:block">
-                          Saved on this device
-                        </div>
-                     </div>
-                  </div>
-                  
-                  <motion.div 
-                    ref={recentHistoryRef} 
-                    className={`-mx-4 px-4 sm:mx-0 sm:px-0 ${
-                      isPhoneLayout
-                        ? 'overflow-x-auto scrollbar-hide snap-x snap-mandatory'
-                        : 'overflow-hidden cursor-grab active:cursor-grabbing'
-                    }`}
-                    style={
-                      isPhoneLayout
-                        ? { WebkitOverflowScrolling: 'touch' }
-                        : undefined
-                    }
-                  >
-                     <motion.div 
-                       drag={isPhoneLayout ? false : "x"}
-                       dragConstraints={
-                         isPhoneLayout
-                           ? undefined
-                           : { right: 0, left: -recentHistoryWidth }
-                       }
-                       onDragStart={isPhoneLayout ? undefined : handleRecentDragStart}
-                       onDragEnd={isPhoneLayout ? undefined : handleRecentDragEnd}
-                       className="flex gap-4 sm:gap-5 w-max py-2" 
-                     >
-                        {recentReads.map((item) => (
-                          <div
-                            key={item.id}
-                            className="w-[85vw] max-w-[320px] sm:w-[320px] aspect-[4/3] sm:aspect-video flex-shrink-0 snap-start"
-                          >
-                              <HistoryCard 
-                                 item={item} 
-                                 onResume={handleContinueClick}
-                                 onInfo={handleInfoClick}
-                                 disableClick={suppressRecentClick}
-                              />
-                          </div>
-                        ))}
-                        <div className="w-[70vw] max-w-[200px] h-[63.75vw] max-h-[240px] sm:w-[150px] sm:aspect-video sm:h-auto flex-shrink-0 snap-start">
-                           <HistoryCard
-                             isViewMore={true}
-                             viewLabel="View Recent Reads"
-                             onClick={() => onNavigate('recent-reads')}
-                             disableClick={suppressRecentClick}
-                           />
-                        </div>
-                     </motion.div>
-                  </motion.div>
-               </motion.div>
+            {/* What you are reading, and what everyone else is */}
+            {!isDiscoveryMode && (
+              <Deck
+                piles={piles}
+                aside={
+                  continueReading.length + recentReads.length > 0 && (
+                    <div className="flex flex-none gap-5 text-sm font-semibold text-gray-400">
+                      <button type="button" onClick={() => onNavigate('recent-reads')} className="hover:text-white">
+                        History
+                      </button>
+                      <button type="button" onClick={() => onNavigate('library')} className="hover:text-white">
+                        Library
+                      </button>
+                    </div>
+                  )
+                }
+              />
             )}
 
             {/* Login Banner */}
             {!user && !isDiscoveryMode && <LoginBanner />}
 
             {/* Content Grid */}
-            <motion.div 
-               layout
-               initial={{ opacity: 0 }}
-               animate={{ opacity: 1 }}
-               transition={{ delay: 0.2 }}
-               className="space-y-6"
-               data-gsap-reveal
-            >
+            <div ref={gridRef} className="scroll-mt-28 space-y-6">
                {/* Tab Filters (Only if NOT in discovery mode) */}
                {!isDiscoveryMode && (
-                 <div className="flex flex-col gap-4 border-b border-white/5 pb-4">
-                    <div className="flex items-center gap-6 overflow-x-auto scrollbar-hide">
-                        {HOME_TABS.map((tab) => (
-                            <button 
-                            key={tab}
-                            onClick={() => setActiveTab(tab)}
-                            className={`text-lg font-bold whitespace-nowrap transition-colors border-b-2 pb-1 ${
-                                activeTab === tab 
-                                ? 'text-white border-primary' 
-                                : 'text-gray-500 border-transparent hover:text-gray-300'
-                            }`}
-                            >
-                            {tab}
-                            </button>
-                        ))}
+                 <div className="flex flex-col gap-4">
+                    <div className="segmented self-start" role="tablist" aria-label="Browse">
+                      {HOME_TABS.map((tab) => (
+                        <button
+                          key={tab}
+                          type="button"
+                          role="tab"
+                          aria-selected={activeTab === tab}
+                          data-active={activeTab === tab}
+                          onClick={() => setActiveTab(tab)}
+                          className="segment"
+                        >
+                          {activeTab === tab && <LiquidPill layoutId="home-tab-pill" />}
+                          <span className="relative">{tab}</span>
+                        </button>
+                      ))}
                     </div>
                  </div>
                )}
@@ -1159,7 +849,7 @@ const Home: React.FC<HomeProps> = ({
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-3">
                        <div>
-                           <h2 className="text-2xl font-bold text-white">
+                           <h2 className="title text-3xl">
                               {globalSearchQuery ? `Results for "${globalSearchQuery}"` : 'Filtered Results'}
                            </h2>
                            {searchResults.length > 0 && <span className="text-sm text-gray-500">{searchResults.length} matches found</span>}
@@ -1167,16 +857,16 @@ const Home: React.FC<HomeProps> = ({
                        <div className="flex items-center gap-2 flex-wrap">
                           <button
                             onClick={toggleFilters}
-                            className="flex items-center gap-2 text-xs font-bold px-3 py-1 rounded-full bg-primary/10 text-primary border border-primary/30 hover:border-primary/60 transition-colors"
+                            className="btn btn-quiet h-9 min-h-0"
                           >
                             <SortIcon className="w-3.5 h-3.5" />
                             Sort: {globalFilters.sort}
                           </button>
-                          <div className="text-xs text-gray-500 font-bold px-3 py-1 bg-surfaceHighlight rounded-full border border-white/5">
+                          <div className="text-sm text-gray-400">
                             Source: {globalSearchSource === 'AllProviders' ? 'All Providers' : globalSearchSource}
                           </div>
                           {globalSearchSource === 'AllProviders' && searchPendingProviders > 0 && (
-                            <div className="text-xs text-amber-300 font-semibold px-3 py-1 bg-amber-500/10 rounded-full border border-amber-500/20">
+                            <div className="text-sm text-gray-300">
                               Searching {searchPendingProviders} provider{searchPendingProviders === 1 ? '' : 's'}...
                             </div>
                           )}
@@ -1228,37 +918,29 @@ const Home: React.FC<HomeProps> = ({
                {loading ? (
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-6">
                     {[...Array(8)].map((_, i) => (
-                      <div key={i} className="animate-pulse flex flex-col gap-3">
-                        <div className="aspect-[2/3] bg-surfaceHighlight rounded-xl w-full" />
-                        <div className="h-4 bg-surfaceHighlight rounded w-3/4" />
+                      <div key={i} className="flex flex-col gap-3">
+                        <div className="skeleton aspect-[2/3] w-full" />
+                        <div className="skeleton h-4 w-3/4" />
                       </div>
                     ))}
                   </div>
                ) : (
                   <>
-                    <motion.div 
-                      layout
-                      className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-x-5 gap-y-10"
+                    <div
+                      key={`${activeTab}-${currentPage}`}
+                      className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 2xl:grid-cols-5 gap-x-5 gap-y-9"
                     >
                        {baseList.length > 0 ? (
-                          baseList.map((item, index) => (
+                          baseList.map((item) => (
                              <SeriesCard 
-                                key={item.id} 
+                                key={`${item.source ?? 'AniList'}:${item.id}`} 
                                 series={item} 
-                                index={index}
-                                onClick={() =>
-                                  onNavigate(
-                                    'details',
-                                    isProviderSource(item.source)
-                                      ? { id: item.id, source: item.source }
-                                      : item.id,
-                                  )
-                                }
+                                onClick={handleSeriesClick}
                              />
                           ))
                        ) : (
                           <div className="col-span-full py-20 text-center text-gray-500 flex flex-col items-center">
-                             <span className="text-4xl mb-4 opacity-50">🔍</span>
+                             <SearchIcon className="mb-4 h-8 w-8 opacity-40" />
                              {globalSearchSource === 'AllProviders' && providerStatusValues.length > 0 ? (
                                <p className="text-lg font-medium">
                                  {searchPendingProviders > 0
@@ -1279,7 +961,7 @@ const Home: React.FC<HomeProps> = ({
                              )}
                           </div>
                        )}
-                    </motion.div>
+                    </div>
                     {baseList.length > 0 && (canGoPrev || canLoadMore) && (
                       <div className="flex flex-wrap items-center justify-center gap-4 pt-6">
                         <button
@@ -1289,7 +971,7 @@ const Home: React.FC<HomeProps> = ({
                               : handleTabPageChange(1)
                           }
                           disabled={!canGoFirst || isLoadingMore}
-                          className="px-4 py-2.5 rounded-xl bg-white/5 text-white font-semibold text-sm border border-white/10 hover:bg-white/10 disabled:opacity-50"
+                          className="btn btn-quiet"
                         >
                           First
                         </button>
@@ -1300,7 +982,7 @@ const Home: React.FC<HomeProps> = ({
                               : handleTabPageChange(currentPage - 1)
                           }
                           disabled={!canGoPrev || isLoadingMore}
-                          className="px-4 py-2.5 rounded-xl bg-white/5 text-white font-semibold text-sm border border-white/10 hover:bg-white/10 disabled:opacity-50"
+                          className="btn btn-quiet"
                         >
                           Previous
                         </button>
@@ -1322,13 +1004,14 @@ const Home: React.FC<HomeProps> = ({
                                 void handleJumpToPage(pageInput);
                               }
                             }}
-                            className="w-16 px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-sm font-semibold text-white text-center focus:outline-none focus:border-primary/60"
+                            aria-label="Page number"
+                            className="field w-16 text-center"
                             placeholder="1"
                           />
                           <button
                             onClick={() => handleJumpToPage(pageInput)}
                             disabled={isLoadingMore}
-                            className="px-3 py-2 rounded-lg bg-white/5 text-white text-xs font-bold border border-white/10 hover:bg-white/10 disabled:opacity-50"
+                            className="btn btn-quiet"
                           >
                             Go
                           </button>
@@ -1340,7 +1023,7 @@ const Home: React.FC<HomeProps> = ({
                               : handleTabPageChange(currentPage + 1)
                           }
                           disabled={!canLoadMore || isLoadingMore}
-                          className="px-4 py-2.5 rounded-xl bg-white/5 text-white font-semibold text-sm border border-white/10 hover:bg-white/10 disabled:opacity-50"
+                          className="btn btn-quiet"
                         >
                           {isLoadingMore ? 'Loading...' : 'Next'}
                         </button>
@@ -1348,25 +1031,17 @@ const Home: React.FC<HomeProps> = ({
                     )}
                   </>
                )}
-            </motion.div>
+            </div>
          </div>
 
          {/* RIGHT COLUMN (Sidebar) */}
          <div className="hidden xl:block col-span-1 space-y-8">
-             <div className="sticky top-24 space-y-8">
+             <div className="sticky top-28 space-y-12 pt-1">
                  <SidebarList 
                     title="Trending" 
                     items={trending.slice(0, 5)} 
                     onNavigate={(id) => onNavigate('details', id)}
                  />
-
-                 <div className="p-6 rounded-2xl bg-gradient-to-br from-primary/20 to-purple-600/10 border border-primary/20 text-center space-y-3">
-                    <h3 className="text-lg font-bold text-white">Love the site?</h3>
-                    <p className="text-xs text-gray-400">Share ManVerse with your friends!</p>
-                    <button className="w-full py-2 bg-primary hover:bg-primaryHover text-white text-xs font-bold rounded-lg shadow-lg shadow-primary/20 transition-all">
-                       Share App
-                    </button>
-                 </div>
 
                  <SidebarList 
                     title="All Time Popular" 

@@ -1,11 +1,14 @@
-import { Providers, type ProviderType } from '@manverse/core';
+import { resolveAppPaths } from '@manverse/core/paths';
+import type { ProviderType } from '@manverse/core';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { appendFile, mkdir, readFile, rename, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { redactSensitiveText } from './perf-monitor.ts';
 
 export type ScraperOperation = 'search' | 'details' | 'chapters' | 'chapter' | 'image';
 
-export type ScraperLogEvent = {
+export interface ScraperLogEvent {
   id: string;
   timestamp: number;
   requestId?: string;
@@ -15,22 +18,18 @@ export type ScraperLogEvent = {
   durationMs: number;
   errorCode?: string;
   message?: string;
-};
+}
 
-export type ScraperLogAction = {
+export interface ScraperActionHealth {
   operation: ScraperOperation;
   total: number;
   success: number;
   failed: number;
   avgDurationMs: number;
-  lastError?: {
-    message?: string;
-    code?: string;
-    at?: string;
-  };
-};
+  lastError?: { message?: string; code?: string; at?: string };
+}
 
-export type ScraperLogProvider = {
+export interface ScraperProviderHealth {
   provider: ProviderType;
   total: number;
   success: number;
@@ -42,327 +41,325 @@ export type ScraperLogProvider = {
     at?: string;
     operation?: ScraperOperation;
   };
-  actions: ScraperLogAction[];
-};
+  actions: ScraperActionHealth[];
+}
 
-export type ScraperLogHealth = {
+export interface ScraperLogHealth {
   updatedAt: string;
   total: number;
   success: number;
   failed: number;
   avgDurationMs: number;
-  providers: ScraperLogProvider[];
+  providers: ScraperProviderHealth[];
   recentErrors: ScraperLogEvent[];
-};
+}
 
-export type ScraperLoggingStatus = {
+export interface ScraperLoggingStatus {
   enabled: boolean;
   logFile: string | null;
   sizeBytes: number;
   maxBytes: number;
   maxFiles: number;
-};
+}
 
-export type ScraperLogBundle = {
+export interface ScraperLogBundle {
   generatedAt: string;
   status: ScraperLoggingStatus;
   health: ScraperLogHealth;
   recentEvents: ScraperLogEvent[];
   fileTail: string[];
-};
-
-type ScraperLogConfig = {
-  enabled: boolean;
-  maxBytes: number;
-  maxFiles: number;
-};
+}
 
 const MAX_EVENTS = 200;
-const MAX_RECENT_ERRORS = 12;
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 5;
-const DEFAULT_LOG_DIR =
-  Bun.env.MANVERSE_LOG_DIR?.trim() ||
-  path.resolve(process.cwd(), 'logs');
-const LOG_FILE_NAME = 'manverse-scraper.log.jsonl';
-const LOG_CONFIG_NAME = 'manverse-scraper-logging.json';
 
-const toIso = (timestamp: number) => new Date(timestamp).toISOString();
+function getLogDir(): string {
+  return resolveAppPaths().logDir;
+}
 
-const redactMessage = (value?: string) => {
-  if (!value) return value;
-  return value
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer REDACTED')
-    .replace(/(access_token|token|authorization|client_secret|client_id)=([^\s&]+)/gi, '$1=REDACTED')
-    .replace(/(https?:\/\/[^\s?]+)\?[^\s]+/gi, '$1?[redacted]');
-};
+function getLogFilePath(): string {
+  return path.join(getLogDir(), 'scraper.jsonl');
+}
 
-const sanitizeEvent = (event: ScraperLogEvent): ScraperLogEvent => ({
-  ...event,
-  message: redactMessage(event.message),
-});
+function redactScraperMessage(value?: string): string | undefined {
+  const redacted = redactSensitiveText(value);
+  if (!redacted) return redacted;
+  return redacted
+    .replace(/\b(pair|pairCode|pair_code)=([^\s&]+)/gi, '$1=REDACTED')
+    .replace(/"(pair|pairCode|pair_code)"\s*:\s*"[^"]*"/gi, '"$1":"REDACTED"');
+}
 
-export class ScraperLogger {
-  private events: ScraperLogEvent[] = [];
-  private config: ScraperLogConfig;
-  private logDir: string;
-  private logFile: string;
-  private configFile: string;
-  private writeQueue: Promise<void> = Promise.resolve();
-
-  constructor() {
-    this.logDir = DEFAULT_LOG_DIR;
-    this.logFile = path.join(this.logDir, LOG_FILE_NAME);
-    this.configFile = path.join(this.logDir, LOG_CONFIG_NAME);
-    this.config = this.loadConfig();
-  }
-
-  private loadConfig(): ScraperLogConfig {
-    const defaults: ScraperLogConfig = {
-      enabled: false,
-      maxBytes: DEFAULT_MAX_BYTES,
-      maxFiles: DEFAULT_MAX_FILES,
-    };
-
-    try {
-      if (!fs.existsSync(this.configFile)) {
-        return defaults;
-      }
-      const raw = fs.readFileSync(this.configFile, 'utf-8');
-      const parsed = JSON.parse(raw) as Partial<ScraperLogConfig>;
-      return {
-        enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : defaults.enabled,
-        maxBytes:
-          typeof parsed.maxBytes === 'number' && parsed.maxBytes > 0
-            ? parsed.maxBytes
-            : defaults.maxBytes,
-        maxFiles:
-          typeof parsed.maxFiles === 'number' && parsed.maxFiles > 0
-            ? parsed.maxFiles
-            : defaults.maxFiles,
-      };
-    } catch {
-      return defaults;
-    }
-  }
-
-  private persistConfig(): void {
-    try {
-      fs.mkdirSync(this.logDir, { recursive: true });
-      fs.writeFileSync(this.configFile, JSON.stringify(this.config, null, 2));
-    } catch {
-      // Ignore config write failures.
-    }
-  }
-
-  private rotateLogs(): void {
-    try {
-      if (!fs.existsSync(this.logFile)) return;
-      const stats = fs.statSync(this.logFile);
-      if (stats.size <= this.config.maxBytes) return;
-
-      for (let index = this.config.maxFiles - 1; index >= 1; index -= 1) {
-        const from = `${this.logFile}.${index}`;
-        const to = `${this.logFile}.${index + 1}`;
-        if (!fs.existsSync(from)) continue;
-        if (index + 1 > this.config.maxFiles) {
-          fs.unlinkSync(from);
-        } else {
-          fs.renameSync(from, to);
-        }
-      }
-
-      fs.renameSync(this.logFile, `${this.logFile}.1`);
-    } catch {
-      // Ignore rotation failures.
-    }
-  }
-
-  private async appendEvent(event: ScraperLogEvent): Promise<void> {
-    if (!this.config.enabled) return;
-    try {
-      fs.mkdirSync(this.logDir, { recursive: true });
-      const line = `${JSON.stringify(sanitizeEvent(event))}\n`;
-      await fs.promises.appendFile(this.logFile, line, 'utf-8');
-      this.rotateLogs();
-    } catch {
-      // Ignore file logging failures.
-    }
-  }
-
-  private enqueueWrite(event: ScraperLogEvent): void {
-    this.writeQueue = this.writeQueue
-      .then(() => this.appendEvent(event))
-      .catch(() => {});
-  }
+class ScraperLogger {
+  private events: Array<ScraperLogEvent | undefined> = new Array(MAX_EVENTS);
+  private head = 0;
+  private count = 0;
+  private enabled = false;
+  private readonly maxBytes = DEFAULT_MAX_BYTES;
+  private readonly maxFiles = DEFAULT_MAX_FILES;
+  private writeChain: Promise<void> = Promise.resolve();
+  private pendingLines: string[] = [];
+  private flushScheduled = false;
 
   record(input: Omit<ScraperLogEvent, 'id' | 'timestamp'>): ScraperLogEvent {
     const event: ScraperLogEvent = {
       id: randomUUID(),
       timestamp: Date.now(),
       ...input,
-      message: redactMessage(input.message),
+      durationMs: Math.max(0, Math.round(input.durationMs)),
+      message: redactScraperMessage(input.message),
     };
-    this.events.push(event);
-    if (this.events.length > MAX_EVENTS) {
-      this.events.shift();
+
+    // O(1) circular ring buffer write.
+    this.events[this.head] = event;
+    this.head = (this.head + 1) % MAX_EVENTS;
+    if (this.count < MAX_EVENTS) this.count += 1;
+
+    if (this.enabled) {
+      this.pendingLines.push(JSON.stringify(event));
+      this.scheduleFlush();
     }
-    if (this.config.enabled) {
-      this.enqueueWrite(event);
-    }
+
     return event;
   }
 
+  private scheduleFlush(): void {
+    if (this.flushScheduled) return;
+    this.flushScheduled = true;
+    queueMicrotask(() => {
+      this.flushScheduled = false;
+      void this.flush();
+    });
+  }
+
+  async flush(): Promise<void> {
+    if (this.pendingLines.length === 0) {
+      return this.writeChain;
+    }
+    const batch = this.pendingLines.splice(0, this.pendingLines.length);
+    const chunk = `${batch.join('\n')}\n`;
+
+    this.writeChain = this.writeChain
+      .then(async () => {
+        const logDir = getLogDir();
+        const logFile = getLogFilePath();
+        await mkdir(logDir, { recursive: true });
+        await this.rotateIfNeeded(logFile);
+        await appendFile(logFile, chunk, 'utf8');
+      })
+      .catch(() => {
+        // Ignore transient disk/AV lock errors so logging never crashes API requests.
+      });
+
+    return this.writeChain;
+  }
+
+  private async rotateIfNeeded(logFile: string): Promise<void> {
+    try {
+      const info = await stat(logFile);
+      if (info.size <= this.maxBytes) return;
+
+      for (let i = this.maxFiles - 1; i >= 1; i -= 1) {
+        const from = `${logFile}.${i}`;
+        const to = `${logFile}.${i + 1}`;
+        if (!fs.existsSync(from)) continue;
+        if (i + 1 > this.maxFiles) {
+          await unlink(from).catch(() => {});
+        } else {
+          await rename(from, to).catch(() => {
+            // Windows AV or concurrent reader may hold EPERM/EBUSY temporarily.
+          });
+        }
+      }
+      await rename(logFile, `${logFile}.1`).catch(() => {
+        // Skip rotation safely on transient Windows file locks.
+      });
+    } catch {
+      // Missing log file before first write is expected.
+    }
+  }
+
+  private getOrderedNewestFirst(): ScraperLogEvent[] {
+    const out: ScraperLogEvent[] = [];
+    for (let i = 0; i < this.count; i += 1) {
+      const idx = (this.head - 1 - i + MAX_EVENTS) % MAX_EVENTS;
+      const item = this.events[idx];
+      if (item) out.push(item);
+    }
+    return out;
+  }
+
   list(limit = 50): ScraperLogEvent[] {
-    if (limit <= 0) return [];
-    return this.events.slice(-limit).reverse();
+    const safeLimit = Math.min(Math.max(1, limit), MAX_EVENTS);
+    return this.getOrderedNewestFirst().slice(0, safeLimit);
   }
 
   clearBuffer(): void {
-    this.events = [];
+    this.events = new Array(MAX_EVENTS);
+    this.head = 0;
+    this.count = 0;
+    this.pendingLines = [];
   }
 
   setLoggingEnabled(enabled: boolean): ScraperLoggingStatus {
-    this.config.enabled = enabled;
-    this.persistConfig();
+    this.enabled = Boolean(enabled);
     return this.status();
   }
 
   status(): ScraperLoggingStatus {
+    const logFile = getLogFilePath();
     let sizeBytes = 0;
     try {
-      if (fs.existsSync(this.logFile)) {
-        sizeBytes = fs.statSync(this.logFile).size;
+      if (this.enabled && fs.existsSync(logFile)) {
+        sizeBytes = fs.statSync(logFile).size;
       }
     } catch {
       sizeBytes = 0;
     }
+
     return {
-      enabled: this.config.enabled,
-      logFile: this.config.enabled ? this.logFile : null,
+      enabled: this.enabled,
+      logFile: this.enabled ? logFile : null,
       sizeBytes,
-      maxBytes: this.config.maxBytes,
-      maxFiles: this.config.maxFiles,
+      maxBytes: this.maxBytes,
+      maxFiles: this.maxFiles,
     };
   }
 
-  private readFileTail(maxLines = 200): string[] {
-    try {
-      if (!fs.existsSync(this.logFile)) return [];
-      const content = fs.readFileSync(this.logFile, 'utf-8');
-      const lines = content.split(/\r?\n/).filter(Boolean);
-      return lines.slice(-maxLines);
-    } catch {
-      return [];
-    }
-  }
-
   health(): ScraperLogHealth {
-    const totals = { total: 0, success: 0, failed: 0, durationSum: 0 };
+    const ordered = this.getOrderedNewestFirst();
+    let total = 0;
+    let success = 0;
+    let failed = 0;
+    let durationSum = 0;
+    const recentErrors: ScraperLogEvent[] = [];
+
     const providerStats = new Map<
       ProviderType,
-      ScraperLogProvider & {
+      {
+        total: number;
+        success: number;
+        failed: number;
         durationSum: number;
-        actionMap: Map<ScraperOperation, ScraperLogAction & { durationSum: number }>;
+        lastError?: ScraperProviderHealth['lastError'];
+        actions: Map<
+          ScraperOperation,
+          {
+            total: number;
+            success: number;
+            failed: number;
+            durationSum: number;
+            lastError?: ScraperActionHealth['lastError'];
+          }
+        >;
       }
     >();
 
-    for (const event of this.events) {
-      totals.total += 1;
-      totals.durationSum += event.durationMs;
-      if (event.ok) {
-        totals.success += 1;
-      } else {
-        totals.failed += 1;
+    for (const event of ordered) {
+      total += 1;
+      durationSum += event.durationMs;
+      if (event.ok) success += 1;
+      else {
+        failed += 1;
+        if (recentErrors.length < 20) recentErrors.push(event);
       }
 
-      const providerKey = event.provider ?? Providers.AsuraScans;
-      if (!providerStats.has(providerKey)) {
-        providerStats.set(providerKey, {
-          provider: providerKey,
-          total: 0,
-          success: 0,
-          failed: 0,
-          avgDurationMs: 0,
-          actions: [],
-          durationSum: 0,
-          actionMap: new Map(),
-        });
+      let p = providerStats.get(event.provider);
+      if (!p) {
+        p = { total: 0, success: 0, failed: 0, durationSum: 0, actions: new Map() };
+        providerStats.set(event.provider, p);
+      }
+      p.total += 1;
+      p.durationSum += event.durationMs;
+      if (event.ok) p.success += 1;
+      else {
+        p.failed += 1;
+        if (!p.lastError) {
+          p.lastError = {
+            message: event.message,
+            code: event.errorCode,
+            at: new Date(event.timestamp).toISOString(),
+            operation: event.operation,
+          };
+        }
       }
 
-      const provider = providerStats.get(providerKey)!;
-      provider.total += 1;
-      provider.durationSum += event.durationMs;
-      if (event.ok) {
-        provider.success += 1;
-      } else {
-        provider.failed += 1;
-        provider.lastError = {
-          message: event.message,
-          code: event.errorCode,
-          at: toIso(event.timestamp),
-          operation: event.operation,
-        };
+      let action = p.actions.get(event.operation);
+      if (!action) {
+        action = { total: 0, success: 0, failed: 0, durationSum: 0 };
+        p.actions.set(event.operation, action);
       }
-
-      if (!provider.actionMap.has(event.operation)) {
-        provider.actionMap.set(event.operation, {
-          operation: event.operation,
-          total: 0,
-          success: 0,
-          failed: 0,
-          avgDurationMs: 0,
-          durationSum: 0,
-        });
-      }
-      const action = provider.actionMap.get(event.operation)!;
       action.total += 1;
       action.durationSum += event.durationMs;
-      if (event.ok) {
-        action.success += 1;
-      } else {
+      if (event.ok) action.success += 1;
+      else {
         action.failed += 1;
-        action.lastError = {
-          message: event.message,
-          code: event.errorCode,
-          at: toIso(event.timestamp),
-        };
+        if (!action.lastError) {
+          action.lastError = {
+            message: event.message,
+            code: event.errorCode,
+            at: new Date(event.timestamp).toISOString(),
+          };
+        }
       }
     }
 
-    const providers: ScraperLogProvider[] = [];
-    for (const provider of providerStats.values()) {
-      provider.avgDurationMs = provider.total ? Math.round(provider.durationSum / provider.total) : 0;
-      provider.actions = Array.from(provider.actionMap.values()).map((action) => ({
-        ...action,
-        avgDurationMs: action.total ? Math.round(action.durationSum / action.total) : 0,
-      }));
-      providers.push(provider);
+    // Build clean response objects with ZERO internal accumulator fields leaked.
+    const providers: ScraperProviderHealth[] = [];
+    for (const [provider, statEntry] of providerStats.entries()) {
+      const actions: ScraperActionHealth[] = [];
+      for (const [operation, a] of statEntry.actions.entries()) {
+        actions.push({
+          operation,
+          total: a.total,
+          success: a.success,
+          failed: a.failed,
+          avgDurationMs: a.total > 0 ? Math.round(a.durationSum / a.total) : 0,
+          ...(a.lastError ? { lastError: a.lastError } : {}),
+        });
+      }
+      providers.push({
+        provider,
+        total: statEntry.total,
+        success: statEntry.success,
+        failed: statEntry.failed,
+        avgDurationMs:
+          statEntry.total > 0 ? Math.round(statEntry.durationSum / statEntry.total) : 0,
+        ...(statEntry.lastError ? { lastError: statEntry.lastError } : {}),
+        actions,
+      });
     }
-
-    const recentErrors = this.events
-      .filter((event) => !event.ok)
-      .slice(-MAX_RECENT_ERRORS)
-      .reverse();
 
     return {
       updatedAt: new Date().toISOString(),
-      total: totals.total,
-      success: totals.success,
-      failed: totals.failed,
-      avgDurationMs: totals.total ? Math.round(totals.durationSum / totals.total) : 0,
+      total,
+      success,
+      failed,
+      avgDurationMs: total > 0 ? Math.round(durationSum / total) : 0,
       providers,
       recentErrors,
     };
   }
 
-  bundle(): ScraperLogBundle {
+  async bundleAsync(tailLines = 200): Promise<ScraperLogBundle> {
+    let fileTail: string[] = [];
+    const logFile = getLogFilePath();
+    if (this.enabled && fs.existsSync(logFile)) {
+      try {
+        const content = await readFile(logFile, 'utf8');
+        const lines = content.split(/\r?\n/).filter(Boolean);
+        fileTail = lines.slice(-Math.max(1, tailLines));
+      } catch {
+        fileTail = [];
+      }
+    }
+
     return {
       generatedAt: new Date().toISOString(),
       status: this.status(),
       health: this.health(),
-      recentEvents: this.list(100),
-      fileTail: this.readFileTail(200),
+      recentEvents: this.list(MAX_EVENTS),
+      fileTail,
     };
   }
 }

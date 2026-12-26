@@ -1,22 +1,19 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import { desktopApi } from '../lib/desktop';
 import type { View } from '../lib/navigation';
 
 type UseAppChromeLayoutOptions = {
   currentView: View;
-  isPhoneLayout: boolean;
+  isPhoneLayout?: boolean;
 };
 
 type UseAppChromeLayoutResult = {
   isDesktop: boolean;
   navRef: RefObject<HTMLElement | null>;
-  navHeight: number;
-  showScrollTop: boolean;
 };
 
 export const useAppChromeLayout = ({
   currentView,
-  isPhoneLayout,
 }: UseAppChromeLayoutOptions): UseAppChromeLayoutResult => {
   const isDesktop = useMemo(
     () =>
@@ -26,40 +23,47 @@ export const useAppChromeLayout = ({
   );
 
   const navRef = useRef<HTMLElement | null>(null);
-  const [navHeight, setNavHeight] = useState(0);
-  const [showScrollTop, setShowScrollTop] = useState(false);
 
-  useEffect(() => {
-    if (isDesktop) {
-      setNavHeight(0);
-      return;
-    }
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset.desktop = isDesktop ? 'true' : 'false';
+  }, [isDesktop]);
+
+  // Write --nav-height directly to the root element so header resizes never re-render AppContent.
+  const hasNav = currentView !== 'reader';
+  useLayoutEffect(() => {
     const node = navRef.current;
     if (!node) return;
-    const update = () => setNavHeight(node.getBoundingClientRect().height || 0);
-    update();
+    let frame = 0;
+    let lastHeight = -1;
+    const measure = () => {
+      const next = node.getBoundingClientRect().height || 0;
+      if (Math.abs(lastHeight - next) < 1) return;
+      lastHeight = next;
+      document.documentElement.style.setProperty('--nav-height', `${next}px`);
+    };
+    const update = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    };
+    measure();
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', update);
-      return () => window.removeEventListener('resize', update);
+      return () => {
+        cancelAnimationFrame(frame);
+        window.removeEventListener('resize', update);
+      };
     }
     const observer = new ResizeObserver(update);
     observer.observe(node);
-    return () => observer.disconnect();
-  }, [isDesktop]);
-
-  useEffect(() => {
-    if (!isPhoneLayout) {
-      setShowScrollTop(false);
-      return;
-    }
-    const threshold = currentView === 'reader' ? 200 : Math.max(navHeight - 24, 120);
-    const handleScroll = () => {
-      setShowScrollTop(window.scrollY > threshold);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
     };
-    handleScroll();
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, [currentView, isPhoneLayout, navHeight]);
+  }, [hasNav]);
 
   useEffect(() => {
     if (isDesktop) return;
@@ -82,7 +86,5 @@ export const useAppChromeLayout = ({
   return {
     isDesktop,
     navRef,
-    navHeight,
-    showScrollTop,
   };
 };

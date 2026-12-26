@@ -1,57 +1,60 @@
-# Self-hosting Troubleshooting
+# Self-Hosting Troubleshooting
 
-Use this checklist when the UI loads but features do not work, or when the UI does not load at all.
+Use this checklist when self-hosting ManVerse via Docker, standalone Node.js 22+, or desktop LAN Access.
 
-## UI does not load on phone
+## Server exits immediately on startup
 
-- Confirm the host and phone are on the same Wi-Fi or hotspot.
-- Make sure the UI server is bound to `0.0.0.0` (or `::` for IPv6).
-- Check the host firewall allows the UI port (default 3000).
-- Try opening the UI from the host machine itself first.
+- `JWT_SECRET` is required in all modes (both development and production) when running the standalone API server directly, and startup fails fast if unset.
+- If you put `JWT_SECRET` in `api/.env`, it is loaded automatically on startup (existing shell environment variables take precedence).
+- Generate a secret with `openssl rand -hex 32` and pass it via `.env` or environment variable.
 
-## API calls fail or show errors
+## UI does not load on phone or another device
 
-- Check `VITE_API_URL` points to the correct host and port.
-- Ensure `CORS_ORIGIN` includes the UI origin.
-- Test API health: `http://HOST:3001/health`.
+- Confirm both devices are on the same Wi-Fi or hotspot.
+- Make sure `MANVERSE_API_HOST` is set to `0.0.0.0` (not `127.0.0.1`).
+- In single-port mode, verify `MANVERSE_SERVE_UI=true` and `MANVERSE_UI_DIR` points to `app/dist`.
+- Check the host firewall allows TCP port `3001` (and `3000` if running the Vite dev server separately).
+- Verify health from the host first: `curl http://127.0.0.1:3001/health`.
 
-## AniList login fails
+## API calls fail or CORS errors appear
+
+- In single-port mode (Docker / desktop LAN / `MANVERSE_SERVE_UI=true`), leave `VITE_API_URL` unset so API requests use the same origin.
+- In two-port dev mode, confirm `VITE_API_URL` points to the API host/port and `CORS_ORIGIN` matches the UI origin exactly.
+- If admin endpoints (`/api/scraper/*`, `/api/perf/*`, credential updates) return `401`/`403`, pass `X-ManVerse-Token` matching `MANVERSE_INTERNAL_TOKEN`.
+
+## AniList login fails or redirects to wrong host
 
 - Redirect URI mismatch is the most common cause.
-- If the login just refreshes without signing in, the redirect host usually does not match
-  the URL you opened in the browser.
-- Update `ANILIST_REDIRECT_URI` and the AniList app settings.
-- AniList supports one redirect URL at a time. Use the URL that matches the host you open
-  in the browser, and update it when you switch between local and LAN.
-- Make sure the scheme and port match exactly (HTTP vs HTTPS).
-- LAN clients cannot edit AniList credentials. If you see a redirect warning on a phone/tablet,
-  update the redirect URL on the host device.
+- Make sure `ANILIST_REDIRECT_URI` matches your AniList developer app **and** the exact scheme, host, and port you open in your browser (`http://HOST:3001/api/auth/anilist/callback` or `https://your-domain/api/auth/anilist/callback`).
+- Behind a reverse proxy, set **both** `TRUST_PROXY=true` and `ALLOWED_HOSTS=your-domain.example`. Proxy headers are ignored otherwise.
+- AniList supports only one redirect URL per app at a time. Only the host device can edit AniList credentials.
 
-## Chapters or images do not load
+## `/api/docs` returns 404
 
-- The API must be reachable from the phone.
-- Check the API logs for scraper errors.
-- Confirm the host has internet access.
+- `/api/docs` and `/api/openapi.json` are disabled by default when `NODE_ENV=production`.
+- Set `ENABLE_API_DOCS=true` temporarily if you want to inspect the OpenAPI docs.
+
+## Chapters or images fail to load
+
+- Check API logs under `MANVERSE_LOG_DIR` (or `docker compose logs -f manverse`).
+- Confirm the host has outbound HTTPS access to the provider domains.
+- For Cloudflare-protected providers requiring fallback clearance, ensure Chrome, Edge, or Brave is installed on the host (or set `PUPPETEER_EXECUTABLE_PATH`). In containers without GPU, set `PUPPETEER_DISABLE_GPU=true`.
 
 ## Port already in use
 
-- Another process is using 3000 or 3001.
-- Change ports in `api/.env` and `app/.env.local`, then restart.
+- Another process is bound to `3001` (or `3000` in dev mode).
+- Change `PORT` in `api/.env` (or `MANVERSE_PORT` when using `docker-compose.yml`).
+- Desktop builds automatically pick an ephemeral free port if `3001` is occupied.
 
-## mDNS hostname does not resolve
+## mDNS hostname (`.local`) does not resolve
 
-- Some routers block `.local` names.
+- Some routers block mDNS traffic.
 - On Windows, install Bonjour so `.local` resolves.
-- On Linux, ensure Avahi and `nss-mdns` are installed and enabled.
-- Use the raw LAN IP instead if needed.
-
-## Phone on cellular data
-
-- LAN access will not work unless the host is on the phone's hotspot.
-- Public exposure requires HTTPS and extra security.
+- On Linux, ensure `avahi-daemon` and `nss-mdns` are installed and enabled.
+- Fall back to the raw LAN IP (e.g., `192.168.1.25`) if needed.
 
 ## Still stuck?
 
-- Read the full guide: `Self-hosting-guide.md`
-- Review env variables: `docs/configuration.md`
-- Collect logs from the API and UI before asking for help.
+- Full guide: [Self-hosting-guide.md](../Self-hosting-guide.md)
+- Production setup: [self-hosting-production.md](self-hosting-production.md)
+- Configuration reference: [configuration.md](configuration.md)
