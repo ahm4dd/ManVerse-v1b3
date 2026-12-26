@@ -317,8 +317,9 @@ pub async fn open_crash_folder(app: AppHandle, state: State<'_, AppState>) -> Re
     let dir = state.logger.crash_dir();
     tauri::async_runtime::spawn_blocking(move || {
         let _ = std::fs::create_dir_all(&dir);
+        let opener_dir = crate::strip_verbatim_prefix(&dir);
         app.opener()
-            .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+            .open_path(opener_dir.to_string_lossy().into_owned(), None::<&str>)
             .map_err(|e| e.to_string())
     })
     .await
@@ -490,7 +491,7 @@ pub fn resolve_safe_download_file(
             if !canonical_target.starts_with(&canonical_root) {
                 return Err("Resolved path escapes the downloads folder".to_string());
             }
-            return Ok(crate::strip_verbatim_prefix(&canonical_target));
+            return Ok(canonical_target);
         }
 
         let mut ancestor = candidate.parent();
@@ -507,7 +508,7 @@ pub fn resolve_safe_download_file(
         }
     }
 
-    Ok(crate::strip_verbatim_prefix(&candidate))
+    Ok(candidate)
 }
 
 #[tauri::command]
@@ -526,8 +527,9 @@ pub async fn open_downloads_folder(
     tauri::async_runtime::spawn_blocking(move || {
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Failed to create downloads folder: {e}"))?;
+        let opener_dir = crate::strip_verbatim_prefix(&dir);
         app.opener()
-            .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+            .open_path(opener_dir.to_string_lossy().into_owned(), None::<&str>)
             .map_err(|e| e.to_string())
     })
     .await
@@ -546,8 +548,9 @@ pub async fn reveal_download_file(
         if !target.exists() {
             return Err(format!("Download file not found: {}", target.display()));
         }
+        let opener_target = crate::strip_verbatim_prefix(&target);
         app.opener()
-            .reveal_item_in_dir(&target)
+            .reveal_item_in_dir(&opener_target)
             .map_err(|e| e.to_string())
     })
     .await

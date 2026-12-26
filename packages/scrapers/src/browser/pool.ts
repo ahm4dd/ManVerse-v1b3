@@ -139,7 +139,6 @@ export function waitForDevToolsWsUrl(
     const timer = setTimeout(() => {
       fail(`Browser did not open its debugging port within ${timeoutMs}ms`);
     }, timeoutMs);
-    timer.unref?.();
 
     const pollTimer = setInterval(() => {
       if (settled || polling) return;
@@ -152,7 +151,6 @@ export function waitForDevToolsWsUrl(
           polling = false;
         });
     }, DEVTOOLS_PORT_POLL_INTERVAL_MS);
-    pollTimer.unref?.();
 
     child.stderr?.on('data', onData);
     child.once('error', onError);
