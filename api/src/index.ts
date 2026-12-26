@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, type Stats } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { deflateSync, gzipSync } from 'node:zlib';
 import { corsMiddleware } from './middleware/cors.ts';
 import { handleError } from './middleware/error.ts';
 import { openApiHook } from './openapi/hook.ts';
@@ -111,8 +112,69 @@ function matchesIfNoneMatch(headerValue: string | undefined, etag: string): bool
     .some((tag) => tag === '*' || tag === etag || tag === strongEtag || `W/${tag}` === etag);
 }
 
+const COMPRESS_THRESHOLD_BYTES = 1024;
+const COMPRESSIBLE_CONTENT_TYPE_RE =
+  /^\s*(?:text\/[a-z0-9.+-]+|application\/(?:javascript|x-javascript|json|manifest\+json|xml)|image\/svg\+xml)(?:\s*;|$)/i;
+const NO_TRANSFORM_RE = /(?:^|,)\s*no-transform\s*(?:,|$)/i;
+
+function supportsCompressionStream(): boolean {
+  if (typeof globalThis.CompressionStream !== 'function') return false;
+  try {
+    new globalThis.CompressionStream('gzip');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const compressMiddleware = compress();
 const noopNext = async () => {};
+
+async function compressResponseFallback(res: Response, acceptEncoding: string | undefined): Promise<Response> {
+  if (
+    !res.body ||
+    res.headers.has('Content-Encoding') ||
+    res.headers.has('Transfer-Encoding')
+  ) {
+    return res;
+  }
+  const cacheControl = res.headers.get('Cache-Control');
+  if (cacheControl && NO_TRANSFORM_RE.test(cacheControl)) {
+    return res;
+  }
+  const contentType = res.headers.get('Content-Type');
+  if (!contentType || !COMPRESSIBLE_CONTENT_TYPE_RE.test(contentType)) {
+    return res;
+  }
+  const declaredLength = res.headers.get('Content-Length');
+  if (declaredLength && Number(declaredLength) < COMPRESS_THRESHOLD_BYTES) {
+    return res;
+  }
+  const encoding = acceptEncoding?.includes('gzip')
+    ? 'gzip'
+    : acceptEncoding?.includes('deflate')
+      ? 'deflate'
+      : null;
+  if (!encoding) return res;
+
+  const raw = Buffer.from(await res.arrayBuffer());
+  if (raw.byteLength < COMPRESS_THRESHOLD_BYTES) {
+    return new Response(raw, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: new Headers(res.headers),
+    });
+  }
+  const compressed = encoding === 'gzip' ? gzipSync(raw) : deflateSync(raw);
+  const headers = new Headers(res.headers);
+  headers.delete('Content-Length');
+  headers.set('Content-Encoding', encoding);
+  return new Response(compressed, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
 
 export function createApp(options?: CreateAppOptions): OpenAPIHono<HonoEnv> {
   const app = new OpenAPIHono<HonoEnv>({ defaultHook: openApiHook });
@@ -131,10 +193,14 @@ export function createApp(options?: CreateAppOptions): OpenAPIHono<HonoEnv> {
       return;
     }
     await next();
-    if (!c.res || isBinaryMediaResponse(c.res.headers.get('Content-Type'))) {
+    if (!c.res || c.req.method === 'HEAD' || isBinaryMediaResponse(c.res.headers.get('Content-Type'))) {
       return;
     }
-    await compressMiddleware(c, noopNext);
+    if (supportsCompressionStream()) {
+      await compressMiddleware(c, noopNext);
+      return;
+    }
+    c.res = await compressResponseFallback(c.res, c.req.header('Accept-Encoding'));
   });
 
   app.use('/api/*', async (c, next) => {
@@ -210,7 +276,7 @@ export function createApp(options?: CreateAppOptions): OpenAPIHono<HonoEnv> {
       openapi: '3.0.0',
       info: {
         title: 'ManVerse API',
-        version: '2.1.0',
+        version: '2.1.1',
       },
       servers: [
         {

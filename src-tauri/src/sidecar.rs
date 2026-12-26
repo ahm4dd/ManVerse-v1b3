@@ -81,7 +81,7 @@ impl WinJobObject {
         };
         unsafe {
             let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if handle == 0 {
+            if handle.is_null() {
                 return None;
             }
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
@@ -108,7 +108,7 @@ impl WinJobObject {
         };
         unsafe {
             let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
-            if proc_handle == 0 {
+            if proc_handle.is_null() {
                 return false;
             }
             let assigned = AssignProcessToJobObject(self.0, proc_handle) != 0;

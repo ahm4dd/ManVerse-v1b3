@@ -199,6 +199,11 @@ Living execution tracker for the ManVerse architectural rebuild. Update checkbox
   - Added desktop `download_path` setting + `get_downloads_path` / `open_downloads_folder` / `reveal_download_file` / `pick_downloads_folder` Tauri commands, Settings **Downloads & Storage** controls, `useDownloadQueue` live progress polling, structured **Library → Downloads** local series view, and offline local reading + mobile-visible **Save PDF** in `Reader.tsx`.
   - Updated `REPO_BASE_URL` to `https://ahm4dd.github.io/ManVerse-v1b3` and fallback `ALLOW_UNSIGNED=1` in `.github/workflows/release.yml` + `scripts/publish-linux-repos.sh`.
 
+**v2.1.1: CI/CD & Cross-Platform Release Fixes (2026-12-26)**:
+- **`api/src/index.ts`**: Added runtime `CompressionStream` capability check (`supportsCompressionStream()`) with `node:zlib` (`gzipSync`/`deflateSync`) fallback so runtimes without `CompressionStream` never throw `500` on `/health` or JSON responses; covered by a new fallback test in `api/src/api.test.ts`.
+- **Windows Rust build (`src-tauri/Cargo.toml`, `src-tauri/src/sidecar.rs`)**: Added `"Win32_Security"` feature for `windows-sys` (`CreateJobObjectW`) and changed `HANDLE` null checks from `== 0` to `.is_null()` for `windows-sys 0.59`.
+- **Sidecar CI & Windows smoke check (`.github/workflows/{ci,release}.yml`, `scripts/build-sidecar.ts`)**: Upgraded CI `bun-version` from `1.2.15` to `1.5.0`, scoped `BUN_INSTALL_CACHE_DIR` to `${RUNNER_TEMP}/bun-cache` on Windows, added single Windows compile retry, included `stderr` on `/health` failure logs, and allowed `smokePassed` exits after Windows `child.kill('SIGTERM')`.
+
 ## Phase 6: Fixed Cross-Platform CI, Packaging & Final Verification
 
 - [x] Add `.github/workflows/ci.yml` (typecheck, tests, build on PRs/pushes).

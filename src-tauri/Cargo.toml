@@ -1,6 +1,6 @@
 [package]
 name = "manverse"
-version = "2.1.0"
+version = "2.1.1"
 description = "ManVerse Desktop — Universal Manga & Manhwa Reader"
 authors = ["ManVerse Contributors"]
 license = "Apache-2.0"
@@ -38,6 +38,7 @@ dirs = "5"
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
+  "Win32_Security",
   "Win32_System_JobObjects",
   "Win32_System_Threading",
 ] }

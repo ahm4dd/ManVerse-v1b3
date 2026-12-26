@@ -1935,5 +1935,40 @@ describe('ManVerse API Phase 3 suite', () => {
         else process.env.TRUST_PROXY = prevTrustProxy;
       }
     });
+
+    it('falls back cleanly when CompressionStream is unavailable without throwing 500 on /health', async () => {
+      const originalCompressionStream = globalThis.CompressionStream;
+      Object.defineProperty(globalThis, 'CompressionStream', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+
+      try {
+        const healthRes = await app.request('/health', {
+          headers: { 'Accept-Encoding': 'gzip, deflate' },
+        });
+        assert.equal(healthRes.status, 200);
+        const healthBody = await readJson<{ success: boolean; data: { status: string } }>(healthRes);
+        assert.equal(healthBody.success, true);
+        assert.equal(healthBody.data.status, 'ok');
+
+        const docsRes = await app.request('/api/openapi.json', {
+          headers: { 'Accept-Encoding': 'gzip' },
+        });
+        assert.equal(docsRes.status, 200);
+        assert.equal(docsRes.headers.get('Content-Encoding'), 'gzip');
+        const { gunzipSync } = await import('node:zlib');
+        const unzipped = gunzipSync(Buffer.from(await docsRes.arrayBuffer())).toString('utf8');
+        const parsed = JSON.parse(unzipped) as { openapi?: string };
+        assert.ok(parsed.openapi);
+      } finally {
+        Object.defineProperty(globalThis, 'CompressionStream', {
+          configurable: true,
+          writable: true,
+          value: originalCompressionStream,
+        });
+      }
+    });
   });
 });

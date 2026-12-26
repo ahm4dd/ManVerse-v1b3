@@ -117,7 +117,7 @@ jobs:
       - name: Setup Bun (sidecar compiler)
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.2.15'
+          bun-version: '1.5.0'
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -154,6 +154,10 @@ jobs:
       - name: Compile baseline sidecar
         shell: bash
         run: |
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            export BUN_INSTALL_CACHE_DIR="${RUNNER_TEMP}/bun-cache"
+            mkdir -p "${BUN_INSTALL_CACHE_DIR}"
+          fi
           args=(--target=${{ matrix.target }})
           if [[ "${{ matrix.cross }}" == "true" ]]; then
             args+=(--skip-smoke)

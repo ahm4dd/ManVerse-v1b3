@@ -112,6 +112,7 @@ async function smokeCheckBinary(binPath: string): Promise<void> {
       let stdout = '';
       let stderr = '';
       let checked = false;
+      let smokePassed = false;
       const timer = setTimeout(() => {
         child.kill('SIGKILL');
         reject(new Error(`Sidecar smoke check timed out. stdout=${stdout} stderr=${stderr}`));
@@ -126,8 +127,11 @@ async function smokeCheckBinary(binPath: string): Promise<void> {
           const res = await fetch(`${match[1]}/health`);
           const body = (await res.json()) as { success?: boolean; data?: { status?: string } };
           if (res.status !== 200 || body.success !== true || body.data?.status !== 'ok') {
-            throw new Error(`Unexpected /health response: ${res.status} ${JSON.stringify(body)}`);
+            throw new Error(
+              `Unexpected /health response: ${res.status} ${JSON.stringify(body)} stderr=${stderr.trim()}`,
+            );
           }
+          smokePassed = true;
           child.kill('SIGTERM');
         } catch (err) {
           clearTimeout(timer);
@@ -151,7 +155,8 @@ async function smokeCheckBinary(binPath: string): Promise<void> {
           reject(new Error(`Sidecar exited before ready (code=${code}, signal=${signal}): ${stderr}`));
           return;
         }
-        if (code !== 0 && signal !== 'SIGTERM') {
+        // On Windows, `child.kill('SIGTERM')` terminates with code=1 and signal=null after `/health` passes.
+        if (!smokePassed && code !== 0 && signal !== 'SIGTERM') {
           reject(new Error(`Sidecar exited abnormally (code=${code}, signal=${signal}): ${stderr}`));
           return;
         }
@@ -208,7 +213,7 @@ async function main(): Promise<void> {
   }
   mkdirSync(plan.outDir, { recursive: true });
 
-  const result = spawnSync(plan.command, plan.args, {
+  let result = spawnSync(plan.command, plan.args, {
     cwd: rootDir,
     stdio: 'inherit',
     shell: process.platform === 'win32',
@@ -216,6 +221,18 @@ async function main(): Promise<void> {
 
   if (result.error) {
     throw new Error(`Failed to execute "${plan.command}": ${result.error.message}`);
+  }
+  if (result.status !== 0 && process.platform === 'win32') {
+    console.warn('[sidecar] compile failed on Windows (retrying once after 1.5s)...');
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    result = spawnSync(plan.command, plan.args, {
+      cwd: rootDir,
+      stdio: 'inherit',
+      shell: true,
+    });
+    if (result.error) {
+      throw new Error(`Failed to execute "${plan.command}": ${result.error.message}`);
+    }
   }
   if (result.status !== 0) {
     process.exit(result.status ?? 1);
