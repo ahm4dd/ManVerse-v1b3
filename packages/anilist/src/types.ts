@@ -43,17 +43,38 @@ const FuzzyDateSchema = z
   })
   .nullable();
 
+const NullableUrlSchema = z
+  .string()
+  .nullish()
+  .transform((v) => v || undefined)
+  .optional();
+
 const TitleSchema = z.object({
-  romaji: z.string(),
-  english: z.string().nullable(),
-  native: z.string().nullable(),
-  userPreferred: z.string().optional(),
+  romaji: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? ''),
+  english: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  native: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  userPreferred: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? undefined)
+    .optional(),
 });
 
 const CoverImageSchema = z.object({
-  extraLarge: z.url().optional(),
-  large: z.url().optional(),
-  medium: z.url().optional(),
+  extraLarge: NullableUrlSchema,
+  large: NullableUrlSchema,
+  medium: NullableUrlSchema,
   color: z.string().nullable().optional(),
 });
 
@@ -64,33 +85,49 @@ const NextAiringEpisodeSchema = z.object({
 });
 
 const StaffEdgeSchema = z.object({
-  role: z.string(),
+  role: z.string().nullish().transform((v) => v ?? ''),
   node: z.object({
-    id: z.number().optional(),
+    id: z
+      .number()
+      .nullable()
+      .optional()
+      .transform((v) => v ?? undefined)
+      .optional(),
     name: z.object({
-      full: z.string(),
+      full: z.string().nullish().transform((v) => v ?? ''),
     }),
     image: z
       .object({
-        large: z.url().optional(),
-        medium: z.url().optional(),
+        large: NullableUrlSchema,
+        medium: NullableUrlSchema,
       })
+      .nullable()
+      .optional()
+      .transform((v) => v ?? undefined)
       .optional(),
   }),
 });
 
 const CharacterEdgeSchema = z.object({
-  role: z.string(),
+  role: z.string().nullish().transform((v) => v ?? ''),
   node: z.object({
-    id: z.number().optional(),
+    id: z
+      .number()
+      .nullable()
+      .optional()
+      .transform((v) => v ?? undefined)
+      .optional(),
     name: z.object({
-      full: z.string(),
+      full: z.string().nullish().transform((v) => v ?? ''),
     }),
     image: z
       .object({
-        large: z.url().optional(),
-        medium: z.url().optional(),
+        large: NullableUrlSchema,
+        medium: NullableUrlSchema,
       })
+      .nullable()
+      .optional()
+      .transform((v) => v ?? undefined)
       .optional(),
   }),
 });
@@ -116,46 +153,100 @@ export const MediaStatusSchema = z.enum([
 
 export const MediaFormatSchema = z.enum(['MANGA', 'NOVEL', 'ONE_SHOT', 'MANHWA', 'MANHUA']);
 
+const SafeMediaStatusSchema = z.preprocess(
+  (v) => (typeof v === 'string' && MediaStatusSchema.safeParse(v).success ? v : null),
+  MediaStatusSchema.nullable(),
+);
+
+const SafeMediaFormatSchema = z.preprocess(
+  (v) => (typeof v === 'string' && MediaFormatSchema.safeParse(v).success ? v : null),
+  MediaFormatSchema.nullable(),
+);
+
+const NullableRecommendationMediaSchema = z
+  .object({
+    id: z.number(),
+    title: TitleSchema,
+    coverImage: CoverImageSchema.nullable().optional().transform((v) => v ?? {}),
+    bannerImage: z.string().nullable().optional(),
+    status: SafeMediaStatusSchema.optional(),
+    averageScore: z.number().nullable().optional(),
+    genres: z
+      .array(z.string().nullable())
+      .nullish()
+      .transform((v) => (v ?? []).filter((g): g is string => typeof g === 'string' && g.length > 0)),
+    format: SafeMediaFormatSchema.optional(),
+    chapters: z.number().nullable().optional(),
+    volumes: z.number().nullable().optional(),
+    updatedAt: z.number().nullable().optional(),
+    countryOfOrigin: z.string().nullable().optional(),
+    nextAiringEpisode: NextAiringEpisodeSchema.nullable().optional(),
+  })
+  .loose();
+
 export const AniListMangaSchema = z.object({
   id: z.number(),
   idMal: z.number().nullable().optional(), // MyAnimeList ID
   title: TitleSchema,
-  synonyms: z.array(z.string()).default([]),
-  description: z.string().nullable(),
-  coverImage: CoverImageSchema,
-  bannerImage: z.url().nullable().optional(),
-  status: MediaStatusSchema.nullable(),
-  format: MediaFormatSchema.nullable(),
-  chapters: z.number().nullable(),
-  volumes: z.number().nullable(),
-  genres: z.array(z.string()),
+  synonyms: z
+    .array(z.string().nullable())
+    .nullish()
+    .transform((v) => (v ?? []).filter((s): s is string => typeof s === 'string')),
+  description: z.string().nullable().optional().transform((v) => v ?? null),
+  coverImage: CoverImageSchema.nullable().optional().transform((v) => v ?? {}),
+  bannerImage: NullableUrlSchema.nullable().transform((v) => v ?? null),
+  status: SafeMediaStatusSchema.optional().transform((v) => v ?? null),
+  format: SafeMediaFormatSchema.optional().transform((v) => v ?? null),
+  chapters: z.number().nullable().optional().transform((v) => v ?? null),
+  volumes: z.number().nullable().optional().transform((v) => v ?? null),
+  genres: z
+    .array(z.string().nullable())
+    .nullish()
+    .transform((v) => (v ?? []).filter((g): g is string => typeof g === 'string' && g.length > 0)),
   tags: z
     .array(
-      z.object({
-        id: z.number(),
-        name: z.string(),
-        rank: z.number(), // Relevance 0-100
-        isMediaSpoiler: z.boolean().optional(),
-      }),
+      z
+        .object({
+          id: z.number(),
+          name: z.string(),
+          rank: z.number().nullable().optional().transform((v) => v ?? 0), // Relevance 0-100
+          isMediaSpoiler: z
+            .boolean()
+            .nullable()
+            .optional()
+            .transform((v) => v ?? undefined)
+            .optional(),
+        })
+        .nullable(),
+    )
+    .nullish()
+    .transform((v) =>
+      v === undefined ? undefined : (v ?? []).filter((t): t is NonNullable<typeof t> => Boolean(t)),
     )
     .optional(),
-  averageScore: z.number().nullable(), // 0-100
+  averageScore: z.number().nullable().optional().transform((v) => v ?? null), // 0-100
   meanScore: z.number().nullable().optional(),
-  popularity: z.number(),
-  favourites: z.number(),
+  popularity: z.number().nullable().optional().transform((v) => v ?? 0),
+  favourites: z.number().nullable().optional().transform((v) => v ?? 0),
   source: z.string().nullable().optional(),
   updatedAt: z.number().nullable().optional(),
   countryOfOrigin: z.string().nullable().optional(),
   nextAiringEpisode: NextAiringEpisodeSchema.nullable().optional(),
   rankings: z
     .array(
-      z.object({
-        id: z.number(),
-        rank: z.number(),
-        type: z.string().optional(),
-        allTime: z.boolean().optional(),
-        context: z.string().optional(),
-      }),
+      z
+        .object({
+          id: z.number(),
+          rank: z.number(),
+          type: z.string().nullable().optional().transform((v) => v ?? undefined).optional(),
+          allTime: z.boolean().nullable().optional().transform((v) => v ?? undefined).optional(),
+          context: z.string().nullable().optional().transform((v) => v ?? undefined).optional(),
+        })
+        .nullable(),
+    )
+    .nullish()
+    .transform((v) =>
+      v === undefined ? undefined : (v ?? []).filter((r): r is NonNullable<typeof r> => Boolean(r)),
     )
     .optional(),
   stats: z
@@ -190,43 +281,49 @@ export const AniListMangaSchema = z.object({
     .nullish(),
   characters: z
     .object({
-      edges: z.array(CharacterEdgeSchema),
+      edges: z
+        .array(CharacterEdgeSchema.nullable())
+        .nullish()
+        .transform((v) => (v ?? []).filter((edge): edge is NonNullable<typeof edge> => Boolean(edge?.node))),
     })
+    .nullish()
+    .transform((v) => v ?? undefined)
     .optional(),
   staff: z
     .object({
-      edges: z.array(StaffEdgeSchema),
+      edges: z
+        .array(StaffEdgeSchema.nullable())
+        .nullish()
+        .transform((v) => (v ?? []).filter((edge): edge is NonNullable<typeof edge> => Boolean(edge?.node))),
     })
+    .nullish()
+    .transform((v) => v ?? undefined)
     .optional(),
   mediaListEntry: MediaListEntryPreviewSchema.nullable().optional(),
   recommendations: z
     .object({
-      nodes: z.array(
-        z.object({
-          mediaRecommendation: z
+      nodes: z
+        .array(
+          z
             .object({
-              id: z.number(),
-              title: TitleSchema,
-              coverImage: CoverImageSchema,
-              bannerImage: z.string().nullable().optional(),
-              status: MediaStatusSchema.nullable().optional(),
-              averageScore: z.number().nullable().optional(),
-              genres: z.array(z.string()).optional(),
-              format: MediaFormatSchema.nullable().optional(),
-              chapters: z.number().nullable().optional(),
-              volumes: z.number().nullable().optional(),
-              updatedAt: z.number().nullable().optional(),
-              countryOfOrigin: z.string().nullable().optional(),
-              nextAiringEpisode: NextAiringEpisodeSchema.nullable().optional(),
+              mediaRecommendation: NullableRecommendationMediaSchema.nullable().optional(),
             })
-            .loose(),
-        }),
-      ),
+            .nullable(),
+        )
+        .nullish()
+        .transform((v) =>
+          (v ?? []).filter(
+            (node): node is { mediaRecommendation: z.infer<typeof NullableRecommendationMediaSchema> } =>
+              Boolean(node?.mediaRecommendation),
+          ),
+        ),
     })
+    .nullish()
+    .transform((v) => v ?? undefined)
     .optional(),
   startDate: FuzzyDateSchema.optional(),
   endDate: FuzzyDateSchema.optional(),
-  siteUrl: z.url(),
+  siteUrl: NullableUrlSchema,
 });
 
 export type AniListManga = z.infer<typeof AniListMangaSchema>;
@@ -234,13 +331,16 @@ export type AniListManga = z.infer<typeof AniListMangaSchema>;
 const AniListMangaListSchema = z.object({
   id: z.number(),
   title: TitleSchema,
-  coverImage: CoverImageSchema.optional(),
+  coverImage: CoverImageSchema.nullable().optional().transform((v) => v ?? undefined),
   bannerImage: z.string().nullable().optional(),
-  status: MediaStatusSchema.nullable().optional(),
-  format: MediaFormatSchema.nullable().optional(),
+  status: SafeMediaStatusSchema.optional(),
+  format: SafeMediaFormatSchema.optional(),
   chapters: z.number().nullable().optional(),
   volumes: z.number().nullable().optional(),
-  genres: z.array(z.string()).optional(),
+  genres: z
+    .array(z.string().nullable())
+    .nullish()
+    .transform((v) => (v ?? []).filter((g): g is string => typeof g === 'string' && g.length > 0)),
   averageScore: z.number().nullable().optional(),
   updatedAt: z.number().nullable().optional(),
   countryOfOrigin: z.string().nullable().optional(),

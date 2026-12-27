@@ -203,7 +203,7 @@ jobs:
           releaseBody: |
             See the assets below to download and install this version.
 
-            **Browser note for scrapers:** AsuraScans works over plain HTTP; MangaFire, Toonily, and MangaGG automatically reuse your system Chromium browser in background headless mode (built-in **Microsoft Edge** on Windows 10/11, or **Google Chrome** / **Chromium** / **Brave**) — or an optional local FlareSolverr instance. As of v2.1.2, Windows Edge compatibility and automatic Cloudflare fallback work out of the box without installing Chrome separately.
+            **Browser & Cloudflare solver note (no Docker required):** AsuraScans works over plain HTTP; MangaFire, Toonily, and MangaGG automatically reuse your system browser (**Google Chrome**, built-in **Microsoft Edge** on Windows 10/11, **Chromium**, or **Brave**). Desktop builds try optional local FlareSolverr first and automatically fall back to ManVerse's built-in headful off-screen solver (`v2.1.4` keeps real browser/GPU compatibility off-screen with zero Docker container required).
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: ${{ steps.updater.outputs.enabled == 'true' }}

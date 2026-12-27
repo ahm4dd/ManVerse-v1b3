@@ -281,7 +281,7 @@ export function createApp(options?: CreateAppOptions): OpenAPIHono<HonoEnv> {
       openapi: '3.0.0',
       info: {
         title: 'ManVerse API',
-        version: '2.1.3',
+        version: '2.1.4',
       },
       servers: [
         {

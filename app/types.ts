@@ -200,6 +200,23 @@ export interface ScraperLogProvider {
   actions: ScraperLogAction[];
 }
 
+export interface ScraperProviderCapability {
+  provider: ProviderType;
+  mode: 'http' | 'browser' | 'challenge';
+  requiresBrowser: boolean;
+  available: boolean;
+  reason?: string;
+}
+
+export interface ScraperCapabilities {
+  browserAvailable: boolean;
+  browserName: string | null;
+  solverMode: 'flaresolverr' | 'ezsolver' | 'auto' | 'none';
+  flareSolverrReachable: boolean;
+  checkedAt: string;
+  providers: ScraperProviderCapability[];
+}
+
 export interface ScraperLogHealth {
   updatedAt: string;
   total: number;
@@ -208,6 +225,7 @@ export interface ScraperLogHealth {
   avgDurationMs: number;
   providers: ScraperLogProvider[];
   recentErrors: ScraperLogEvent[];
+  capabilities?: ScraperCapabilities;
 }
 
 export interface ScraperLoggingStatus {

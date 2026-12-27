@@ -33,6 +33,22 @@ export const deriveProviderHealth = (
   health: ScraperLogHealth | null,
   queue: ScraperQueueSnapshot | null,
 ): ProviderHealthSummary => {
+  const capability = health?.capabilities?.providers?.find((item) => item.provider === provider);
+  if (capability && !capability.available) {
+    const detail =
+      capability.reason ??
+      'Requires Google Chrome, Microsoft Edge, or Brave installed locally (or FlareSolverr).';
+    return {
+      status: 'blocked',
+      detail,
+      error: {
+        label: 'Browser missing',
+        message: detail,
+        tone: 'error',
+      },
+    };
+  }
+
   const entry = health?.providers.find((item) => item.provider === provider);
   const queueEntry = queue?.status.providers.find((item) => item.provider === provider);
   const total = entry?.total ?? 0;
@@ -89,6 +105,15 @@ export const deriveProviderHealth = (
         ? `${Math.max(total - failed, 0)}/${total} OK · Avg ${Math.round(avgDuration)}ms.`
         : `${Math.max(total - failed, 0)}/${total} OK.`,
     };
+  }
+  if (capability?.available) {
+    if (!capability.requiresBrowser) {
+      return { status: 'stable', detail: 'Ready (HTTP).' };
+    }
+    if (health?.capabilities?.browserName) {
+      return { status: 'stable', detail: `Ready (via ${health.capabilities.browserName}).` };
+    }
+    return { status: 'stable', detail: 'Ready.' };
   }
   return { status: 'unknown', detail: 'Collecting data.' };
 };

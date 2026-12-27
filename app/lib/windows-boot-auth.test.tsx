@@ -640,4 +640,130 @@ describe('Windows Desktop Boot Readiness, Auth & Search Timeouts', () => {
     // Avoid unused import lint warning for initDesktopApiBridge if called directly in other tests.
     await initDesktopApiBridge();
   });
+
+  it('shows Browser missing immediately for Toonily and MangaGG when scraper capabilities report no browser without firing searches to them', async () => {
+    (desktopApi as { isAvailable: boolean }).isAvailable = false;
+    resetApiReadyForTests();
+
+    vi.spyOn(api, 'getScraperHealth').mockResolvedValue({
+      updatedAt: new Date().toISOString(),
+      total: 0,
+      success: 0,
+      failed: 0,
+      avgDurationMs: 0,
+      providers: [],
+      recentErrors: [],
+      capabilities: {
+        browserAvailable: false,
+        browserName: null,
+        solverMode: 'auto',
+        flareSolverrReachable: false,
+        checkedAt: new Date().toISOString(),
+        providers: [
+          {
+            provider: Providers.AsuraScans,
+            mode: 'http',
+            requiresBrowser: false,
+            available: true,
+          },
+          {
+            provider: Providers.Toonily,
+            mode: 'challenge',
+            requiresBrowser: true,
+            available: false,
+            reason:
+              'Requires Google Chrome, Microsoft Edge, or Brave installed locally (or FlareSolverr).',
+          },
+          {
+            provider: Providers.MangaGG,
+            mode: 'challenge',
+            requiresBrowser: true,
+            available: false,
+            reason:
+              'Requires Google Chrome, Microsoft Edge, or Brave installed locally (or FlareSolverr).',
+          },
+          {
+            provider: Providers.MangaFire,
+            mode: 'browser',
+            requiresBrowser: true,
+            available: false,
+            reason:
+              'Requires Google Chrome, Microsoft Edge, or Brave installed locally (or PUPPETEER_EXECUTABLE_PATH).',
+          },
+        ],
+      },
+    });
+    vi.spyOn(api, 'getScraperQueueSnapshot').mockResolvedValue({
+      limits: {
+        enabled: false,
+        globalLimit: 6,
+        providerLimits: {
+          AsuraScans: 2,
+          Toonily: 1,
+          MangaGG: 1,
+          MangaFire: 1,
+        },
+      },
+      defaults: {
+        enabled: false,
+        globalLimit: 6,
+        providerLimits: {
+          AsuraScans: 2,
+          Toonily: 1,
+          MangaGG: 1,
+          MangaFire: 1,
+        },
+      },
+      status: {
+        updatedAt: new Date().toISOString(),
+        global: { limit: 6, active: 0, queued: 0 },
+        providers: [],
+      },
+    });
+    const searchedProviders: string[] = [];
+    vi.spyOn(api, 'searchProviderSeriesMeta').mockImplementation(async (query, providerId) => {
+      searchedProviders.push(providerId);
+      return {
+        currentPage: 1,
+        hasNextPage: false,
+        results: [
+          {
+            id: `${providerId}:solo`,
+            title: query,
+            image: 'https://example.com/asura.jpg',
+            rating: '9.0',
+            status: 'RELEASING',
+            latestChapter: 'Ch. 1',
+            type: 'Manhwa',
+            genres: [],
+            source: providerId,
+          },
+        ],
+      };
+    });
+
+    render(
+      <MotionConfig reducedMotion="always">
+        <LazyMotion features={domMax}>
+          <QueryClientProvider client={queryClient}>
+            <Home
+              onNavigate={vi.fn()}
+              user={null}
+              globalSearchQuery="Solo"
+              globalFilters={DEFAULT_FILTERS}
+              globalSearchSource="AllProviders"
+            />
+          </QueryClientProvider>
+        </LazyMotion>
+      </MotionConfig>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Browser missing').length).toBeGreaterThanOrEqual(2);
+    });
+    expect(
+      screen.getAllByText(/Requires Google Chrome, Microsoft Edge, or Brave/i).length,
+    ).toBeGreaterThan(0);
+    expect(searchedProviders).toEqual([Providers.AsuraScans]);
+  });
 });

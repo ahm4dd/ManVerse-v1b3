@@ -27,31 +27,75 @@ const CHROME_ARGS = [
   "--disable-domain-reliability",
   "--disable-sync",
   "--disable-translate",
+  "--disable-backgrounding-occluded-windows",
   "--mute-audio",
+  "--disable-blink-features=AutomationControlled",
   "--disk-cache-size=33554432", // Cap disk cache to 32MB
   "--js-flags=--max-old-space-size=256", // Cap V8 heap to 256MB
 ];
 
-export function isEzSolverHeadless(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.MANVERSE_SOLVER_HEADLESS !== "false";
+export type EzSolverWindowMode = "offscreen" | "headless" | "visible";
+
+export function sanitizeHeadlessUserAgent(userAgent: string): string {
+  return userAgent.replace(/Headless(Chrome|Edg)\//gi, "$1/");
+}
+
+export function resolveEzSolverWindowMode(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  hasDisplay?: boolean,
+): EzSolverWindowMode {
+  if (env.MANVERSE_SOLVER_HEADLESS === "true") {
+    return "headless";
+  }
+  if (env.MANVERSE_SOLVER_VISIBLE === "true" || env.MANVERSE_SOLVER_HEADLESS === "false") {
+    return "visible";
+  }
+  if (platform === "linux") {
+    const displayReady = hasDisplay ?? Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+    return displayReady ? "offscreen" : "headless";
+  }
+  return "offscreen";
+}
+
+export function isEzSolverHeadless(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  hasDisplay?: boolean,
+): boolean {
+  return resolveEzSolverWindowMode(env, platform, hasDisplay) === "headless";
 }
 
 export function buildEzSolverLaunchArgs(
   userDataDir: string,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  mode?: EzSolverWindowMode,
 ): string[] {
+  const effectiveMode = mode ?? resolveEzSolverWindowMode(env, platform);
   const args = [...CHROME_ARGS];
-  if (isEzSolverHeadless(env)) {
+
+  if (effectiveMode === "headless") {
     args.push("--headless=new");
+    const disableGpu =
+      platform === "win32"
+        ? env.PUPPETEER_DISABLE_GPU !== "false"
+        : env.PUPPETEER_DISABLE_GPU === "true";
+    if (disableGpu) {
+      args.push("--disable-gpu");
+    }
+  } else if (effectiveMode === "offscreen") {
+    args.push("--window-position=-24000,-24000", "--window-size=1280,800");
+    if (env.PUPPETEER_DISABLE_GPU === "true") {
+      args.push("--disable-gpu");
+    }
+  } else {
+    args.push("--window-size=1280,800");
+    if (env.PUPPETEER_DISABLE_GPU === "true") {
+      args.push("--disable-gpu");
+    }
   }
-  if (
-    platform === "win32"
-      ? env.PUPPETEER_DISABLE_GPU !== "false"
-      : env.PUPPETEER_DISABLE_GPU === "true"
-  ) {
-    args.push("--disable-gpu");
-  }
+
   args.push(`--user-data-dir=${userDataDir}`, "--remote-debugging-port=0");
   if (platform === "linux" && process.geteuid?.() === 0) {
     args.push("--no-sandbox");
@@ -65,17 +109,39 @@ export interface Display {
   stop(): void;
 }
 
-/** On Linux without a display, start a lightweight virtual one. */
-export async function startXvfbIfNeeded(name = ":99"): Promise<Display | null> {
-  if (process.platform !== "linux" || process.env.DISPLAY) return null;
-  const child = spawn("Xvfb", [name, "-screen", "0", "1024x768x16"], { stdio: "ignore" });
-  await new Promise<void>((resolve, reject) => {
-    child.once("spawn", resolve);
-    child.once("error", (error) => reject(new Error(`Could not start Xvfb: ${error.message}`)));
-  });
-  await sleep(500);
-  process.env.DISPLAY = name; // inherited by Chrome
-  return { name, stop: () => void child.kill() };
+/** On Linux, try launching an isolated Xvfb display so headful browsers stay completely off-screen. */
+export async function startXvfbIfNeeded(startDisplay = 99): Promise<Display | null> {
+  if (process.platform !== "linux") return null;
+
+  for (let offset = 0; offset < 10; offset += 1) {
+    const name = `:${startDisplay + offset}`;
+    const child = spawn("Xvfb", [name, "-screen", "0", "1280x800x24"], { stdio: "ignore" });
+    const status = await new Promise<"ok" | "retry" | "missing">((resolve) => {
+      let settled = false;
+      const done = (value: "ok" | "retry" | "missing") => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      child.once("error", (err: NodeJS.ErrnoException) => {
+        done(err.code === "ENOENT" ? "missing" : "retry");
+      });
+      child.once("exit", () => done("retry"));
+      const timer = setTimeout(() => done("ok"), 350);
+    });
+    if (status === "ok") {
+      return { name, stop: () => void child.kill() };
+    }
+    try {
+      child.kill();
+    } catch {
+      // Ignore cleanup errors for Xvfb processes that already exited.
+    }
+    if (status === "missing") return null;
+  }
+
+  return null;
 }
 
 export class Page {
@@ -217,12 +283,24 @@ export class Browser {
     this.page = page;
   }
 
-  static async launch(executablePath: string, userDataDir: string): Promise<Browser> {
-    const args = buildEzSolverLaunchArgs(userDataDir);
+  static async launch(
+    executablePath: string,
+    userDataDir: string,
+    options: { displayName?: string | null } = {},
+  ): Promise<Browser> {
+    const hasDisplay = Boolean(
+      options.displayName || process.env.DISPLAY || process.env.WAYLAND_DISPLAY,
+    );
+    const mode = resolveEzSolverWindowMode(process.env, process.platform, hasDisplay);
+    const args = buildEzSolverLaunchArgs(userDataDir, process.env, process.platform, mode);
+    const spawnEnv = options.displayName
+      ? { ...process.env, DISPLAY: options.displayName }
+      : process.env;
 
     const child = spawn(executablePath, args, {
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,
+      env: spawnEnv,
     });
     try {
       const cdp = await CdpConnection.connect(await devtoolsUrl(child, userDataDir));
@@ -236,6 +314,36 @@ export class Browser {
         targetId,
         flatten: true,
       });
+      // Best-effort stealth and off-screen placement so older CDP builds never fail launch.
+      try {
+        const version = await cdp.send<{ userAgent?: string }>("Browser.getVersion");
+        if (version.userAgent && /Headless/i.test(version.userAgent)) {
+          await cdp.send(
+            "Emulation.setUserAgentOverride",
+            {
+              userAgent: sanitizeHeadlessUserAgent(version.userAgent),
+              acceptLanguage: "en-US,en;q=0.9",
+            },
+            sessionId,
+          );
+        }
+        await cdp.send(
+          "Page.addScriptToEvaluateOnNewDocument",
+          { source: "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });" },
+          sessionId,
+        );
+        if (mode === "offscreen" && !options.displayName) {
+          const { windowId } = await cdp.send<{ windowId: number }>("Browser.getWindowForTarget", {
+            targetId,
+          });
+          await cdp.send("Browser.setWindowBounds", {
+            windowId,
+            bounds: { left: -24000, top: -24000, width: 1280, height: 800 },
+          });
+        }
+      } catch {
+        // Older Chromium/Edge CDP builds may omit stealth/window-bounds commands; continue safely.
+      }
       return new Browser(child, cdp, new Page(cdp, sessionId));
     } catch (error) {
       terminateChildProcess(child);

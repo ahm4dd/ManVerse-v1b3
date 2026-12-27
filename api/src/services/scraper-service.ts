@@ -16,10 +16,12 @@ import {
 } from '@manverse/database';
 import {
   BrowserPool,
+  DEFAULT_FLARESOLVERR_URL,
   ProviderHttpClient,
   ScraperError,
   ScraperFactory,
   createPageSolver,
+  detectBrowserInfo,
   isCloudflareChallenge,
   statusError,
   type IProviderScraper,
@@ -43,6 +45,26 @@ const PERSISTENT_TTL_MS = {
 const MAX_CONCURRENT_IMAGE_FETCHES_PER_PROVIDER = 6;
 
 export type CacheLoadSource = 'memory' | 'disk' | 'live';
+
+export interface ScraperProviderCapability {
+  provider: ProviderType;
+  mode: 'http' | 'browser' | 'challenge';
+  requiresBrowser: boolean;
+  available: boolean;
+  reason?: string;
+}
+
+export interface ScraperCapabilities {
+  browserAvailable: boolean;
+  browserName: string | null;
+  solverMode: 'flaresolverr' | 'ezsolver' | 'auto' | 'none';
+  flareSolverrReachable: boolean;
+  checkedAt: string;
+  providers: ScraperProviderCapability[];
+}
+
+const CAPABILITIES_CACHE_TTL_MS = 15_000;
+const FLARESOLVERR_PROBE_TIMEOUT_MS = 400;
 
 interface ImageSlotWaiter {
   resolve: (release: () => void) => void;
@@ -155,6 +177,149 @@ export class ScraperService {
 
   static getPageSolverId(): string | undefined {
     return ScraperService.pageSolver?.id;
+  }
+  private static capabilitiesCache: {
+    expiresAt: number;
+    value: ScraperCapabilities;
+  } | null = null;
+  private static capabilitiesInFlight: Promise<ScraperCapabilities> | null = null;
+
+  static resetCapabilitiesCacheForTests(): void {
+    ScraperService.capabilitiesCache = null;
+    ScraperService.capabilitiesInFlight = null;
+  }
+
+  static async getRuntimeCapabilities(options: {
+    browserInfo?: ReturnType<typeof detectBrowserInfo>;
+    solverMode?: ScraperCapabilities['solverMode'];
+    probeFlareSolverr?: () => Promise<boolean>;
+    forceRefresh?: boolean;
+  } = {}): Promise<ScraperCapabilities> {
+    const customOverride = Boolean(
+      options.browserInfo || options.solverMode || options.probeFlareSolverr,
+    );
+    if (!customOverride && !options.forceRefresh && ScraperService.capabilitiesCache) {
+      if (Date.now() < ScraperService.capabilitiesCache.expiresAt) {
+        return ScraperService.capabilitiesCache.value;
+      }
+    }
+    if (!customOverride && ScraperService.capabilitiesInFlight) {
+      return ScraperService.capabilitiesInFlight;
+    }
+
+    const compute = async (): Promise<ScraperCapabilities> => {
+      const browser = options.browserInfo ?? detectBrowserInfo();
+      const rawSolver =
+        options.solverMode ??
+        ((ScraperService.getPageSolverId() as ScraperCapabilities['solverMode'] | undefined) ||
+          'none');
+      const solverMode: ScraperCapabilities['solverMode'] =
+        rawSolver === 'flaresolverr' ||
+        rawSolver === 'ezsolver' ||
+        rawSolver === 'auto' ||
+        rawSolver === 'none'
+          ? rawSolver
+          : 'none';
+
+      let flareSolverrReachable = false;
+      if (
+        (solverMode === 'auto' || solverMode === 'flaresolverr') &&
+        (!browser.available || solverMode === 'flaresolverr')
+      ) {
+        if (options.probeFlareSolverr) {
+          flareSolverrReachable = await options.probeFlareSolverr().catch(() => false);
+        } else {
+          const base =
+            process.env.MANVERSE_SOLVER_URL?.trim() ||
+            process.env.FLARESOLVERR_URL?.trim() ||
+            DEFAULT_FLARESOLVERR_URL;
+          try {
+            const res = await fetch(new URL('/', base).toString(), {
+              method: 'GET',
+              signal: AbortSignal.timeout(FLARESOLVERR_PROBE_TIMEOUT_MS),
+            });
+            flareSolverrReachable = res.status > 0;
+          } catch {
+            // FlareSolverr daemon is not running locally; report unreachable cleanly.
+            flareSolverrReachable = false;
+          }
+        }
+      }
+
+      const challengeAvailable =
+        solverMode === 'none'
+          ? false
+          : solverMode === 'flaresolverr'
+            ? flareSolverrReachable
+            : solverMode === 'ezsolver'
+              ? browser.available
+              : browser.available || flareSolverrReachable;
+
+      const browserReason =
+        'Requires Google Chrome, Microsoft Edge, or Brave installed locally (or PUPPETEER_EXECUTABLE_PATH).';
+      const challengeReason =
+        solverMode === 'none'
+          ? 'Page solver is disabled (MANVERSE_SOLVER=none).'
+          : solverMode === 'flaresolverr'
+            ? 'Requires FlareSolverr running locally or switch solver mode.'
+            : 'Requires Google Chrome, Microsoft Edge, or Brave installed locally (or FlareSolverr).';
+
+      const capabilities: ScraperCapabilities = {
+        browserAvailable: browser.available,
+        browserName: browser.name,
+        solverMode,
+        flareSolverrReachable,
+        checkedAt: new Date().toISOString(),
+        providers: [
+          {
+            provider: Providers.AsuraScans,
+            mode: 'http',
+            requiresBrowser: false,
+            available: true,
+          },
+          {
+            provider: Providers.MangaFire,
+            mode: 'browser',
+            requiresBrowser: true,
+            available: browser.available,
+            ...(browser.available ? {} : { reason: browserReason }),
+          },
+          {
+            provider: Providers.Toonily,
+            mode: 'challenge',
+            requiresBrowser: true,
+            available: challengeAvailable,
+            ...(challengeAvailable ? {} : { reason: challengeReason }),
+          },
+          {
+            provider: Providers.MangaGG,
+            mode: 'challenge',
+            requiresBrowser: true,
+            available: challengeAvailable,
+            ...(challengeAvailable ? {} : { reason: challengeReason }),
+          },
+        ],
+      };
+
+      if (!customOverride) {
+        ScraperService.capabilitiesCache = {
+          expiresAt: Date.now() + CAPABILITIES_CACHE_TTL_MS,
+          value: capabilities,
+        };
+      }
+      return capabilities;
+    };
+
+    if (customOverride) {
+      return compute();
+    }
+    const promise = compute().finally(() => {
+      if (ScraperService.capabilitiesInFlight === promise) {
+        ScraperService.capabilitiesInFlight = null;
+      }
+    });
+    ScraperService.capabilitiesInFlight = promise;
+    return promise;
   }
   private static memoryCache = new LruCache({ maxEntries: 1000, sweepIntervalMs: 5 * 60 * 1000 });
   private static scrapers = new Map<ProviderType, IProviderScraper>();

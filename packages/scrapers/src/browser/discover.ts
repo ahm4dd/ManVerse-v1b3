@@ -180,3 +180,26 @@ export function discoverBrowserExecutable(options: DiscoverBrowserOptions = {}):
 
   return null;
 }
+
+export interface BrowserDetectionInfo {
+  available: boolean;
+  executablePath: string | null;
+  name: string | null;
+}
+
+function classifyBrowserName(executablePath: string): string {
+  const lower = executablePath.toLowerCase();
+  if (lower.includes('msedge')) return 'Microsoft Edge';
+  if (lower.includes('brave')) return 'Brave';
+  if (lower.includes('chrome')) return 'Google Chrome';
+  return 'Chromium';
+}
+
+export function detectBrowserInfo(options: DiscoverBrowserOptions = {}): BrowserDetectionInfo {
+  const executablePath = discoverBrowserExecutable(options);
+  return {
+    available: Boolean(executablePath),
+    executablePath,
+    name: executablePath ? classifyBrowserName(executablePath) : null,
+  };
+}

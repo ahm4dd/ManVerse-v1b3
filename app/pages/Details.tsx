@@ -2,7 +2,13 @@ import Picker from '../components/Picker';
 import { openExternal } from '../lib/external';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Chapter, Series, SeriesDetails, type DownloadedChapter } from '../types';
+import {
+  Chapter,
+  Series,
+  SeriesDetails,
+  type DownloadedChapter,
+  type ScraperCapabilities,
+} from '../types';
 import { api } from '../lib/api';
 import { anilistApi } from '../lib/anilist';
 import { history, type HistoryItem } from '../lib/history';
@@ -43,6 +49,7 @@ import {
 } from './details/helpers';
 import {
   getProviderErrorInfo,
+  getUnavailableProviderError,
   type ProviderErrorInfo,
   type ProviderSearchStatus,
 } from '../lib/provider-status';
@@ -477,6 +484,21 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setSelectedChapterIds(new Set());
   }, [activeProviderSeries?.id]);
 
+  const resolveScraperCapabilities = async (
+    signal?: AbortSignal,
+  ): Promise<ScraperCapabilities | null> => {
+    if (scraperHealth?.capabilities) {
+      return scraperHealth.capabilities;
+    }
+    try {
+      const health = await api.getScraperHealth({ signal });
+      return health?.capabilities ?? null;
+    } catch {
+      // Offline or unstubbed health endpoints degrade gracefully to live provider searches.
+      return null;
+    }
+  };
+
   const searchOneProvider = async (providerId: ProviderType, terms: string[]) => {
     if (!data || !providerBaseUrl(providerId)) return;
 
@@ -497,6 +519,20 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setProviderLoading(true);
     setProviderSearchStatuses({ [providerId]: 'pending' });
     setProviderSearchErrors({});
+
+    const capabilities = await resolveScraperCapabilities(controller.signal);
+    if (controller.signal.aborted || providerSearchTokenRef.current !== searchToken) {
+      return;
+    }
+    const unavailableCap = capabilities?.providers?.find(
+      (entry) => entry.provider === providerId && !entry.available,
+    );
+    if (unavailableCap) {
+      setProviderSearchStatuses({ [providerId]: 'failed' });
+      setProviderSearchErrors({ [providerId]: getUnavailableProviderError(unavailableCap) });
+      setProviderLoading(false);
+      return;
+    }
 
     const { results, tried, usedCache, aborted, failed, errorInfo } = await searchProviderByNames(
       providerId,
@@ -603,15 +639,6 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     tryOtherNamesAbortRef.current.clear();
     const controller = new AbortController();
     providerSearchAbortRef.current = controller;
-    const totalProviders = providers.length;
-    const initialStatuses = providers.reduce(
-      (acc, providerId) => {
-        acc[providerId] = 'pending';
-        return acc;
-      },
-      {} as Record<ProviderType, ProviderSearchStatus>,
-    );
-    const statusByProvider: Record<ProviderType, ProviderSearchStatus> = { ...initialStatuses };
     setProviderLoading(true);
     setProviderRefreshing(false);
     setProviderCacheHit(false);
@@ -620,19 +647,45 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     setShowProviderMenu(false);
     setProviderSearchScope('all');
     setProviderTried({});
+
+    const capabilities = await resolveScraperCapabilities(controller.signal);
+    if (controller.signal.aborted || providerSearchTokenRef.current !== searchToken) {
+      return;
+    }
+    const capabilityByProvider = new Map(
+      (capabilities?.providers ?? []).map((entry) => [entry.provider, entry]),
+    );
+    const availableProviders = providers.filter((providerId) => {
+      const cap = capabilityByProvider.get(providerId);
+      return !cap || cap.available;
+    });
+
+    const initialStatuses: Partial<Record<ProviderType, ProviderSearchStatus>> = {};
+    const initialErrors: Partial<Record<ProviderType, ProviderErrorInfo>> = {};
+    for (const providerId of providers) {
+      const cap = capabilityByProvider.get(providerId);
+      if (cap && !cap.available) {
+        initialStatuses[providerId] = 'failed';
+        initialErrors[providerId] = getUnavailableProviderError(cap);
+      } else {
+        initialStatuses[providerId] = 'pending';
+      }
+    }
+    const statusByProvider: Record<ProviderType, ProviderSearchStatus> = {
+      ...(initialStatuses as Record<ProviderType, ProviderSearchStatus>),
+    };
     setProviderSearchStatuses(initialStatuses);
-    setProviderSearchErrors({});
-    if (totalProviders === 0) {
+    setProviderSearchErrors(initialErrors);
+    if (availableProviders.length === 0) {
       setProviderLoading(false);
-      setProviderSearchStatuses({});
-      setProviderSearchErrors({});
+      setProviderRefreshing(false);
       return;
     }
 
     const mergedResults = new Map<string, Series>();
     let hasCache = false;
 
-    let pending = totalProviders;
+    let pending = availableProviders.length;
     const markProviderComplete = () => {
       pending = Math.max(pending - 1, 0);
       setProviderLoading(false);
@@ -640,7 +693,7 @@ const Details: React.FC<DetailsProps> = ({ seriesId, source, onNavigate, onBack,
     };
 
     await Promise.allSettled(
-      providers.map(async (providerId) => {
+      availableProviders.map(async (providerId) => {
         const { results, tried, usedCache, aborted, failed, errorInfo } = await searchProviderByNames(
           providerId,
           queries,

@@ -1995,5 +1995,51 @@ describe('ManVerse API Phase 3 suite', () => {
         });
       }
     });
+
+    it('reports runtime browser and solver capabilities on GET /api/scraper/health and computes missing-browser reasons', async () => {
+      const res = await app.request('/api/scraper/health');
+      assert.equal(res.status, 200);
+      const body = await readJson<{
+        success: boolean;
+        data: {
+          capabilities?: {
+            browserAvailable: boolean;
+            browserName: string | null;
+            solverMode: string;
+            flareSolverrReachable: boolean;
+            providers: Array<{
+              provider: string;
+              mode: string;
+              requiresBrowser: boolean;
+              available: boolean;
+              reason?: string;
+            }>;
+          };
+        };
+      }>(res);
+      assert.equal(body.success, true);
+      assert.ok(body.data.capabilities);
+      assert.equal(typeof body.data.capabilities.browserAvailable, 'boolean');
+      assert.equal(body.data.capabilities.providers.length, 4);
+      const asura = body.data.capabilities.providers.find((p) => p.provider === 'AsuraScans');
+      assert.equal(asura?.available, true);
+      assert.equal(asura?.requiresBrowser, false);
+
+      const { ScraperService } = await import('./services/scraper-service.ts');
+      const noBrowserAuto = await ScraperService.getRuntimeCapabilities({
+        browserInfo: { available: false, executablePath: null, name: null },
+        solverMode: 'auto',
+        probeFlareSolverr: async () => false,
+      });
+      assert.equal(noBrowserAuto.browserAvailable, false);
+      const toonily = noBrowserAuto.providers.find((p) => p.provider === 'Toonily');
+      const mangagg = noBrowserAuto.providers.find((p) => p.provider === 'MangaGG');
+      const mangafire = noBrowserAuto.providers.find((p) => p.provider === 'MangaFire');
+      assert.equal(toonily?.available, false);
+      assert.match(toonily?.reason ?? '', /Google Chrome.*Microsoft Edge/i);
+      assert.equal(mangagg?.available, false);
+      assert.equal(mangafire?.available, false);
+      assert.match(mangafire?.reason ?? '', /PUPPETEER_EXECUTABLE_PATH/);
+    });
   });
 });

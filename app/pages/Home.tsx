@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react'
 import { useContinueReading } from '../hooks/useContinueReading';
 import { useApiReady } from '../lib/api-ready';
 import { resumeReading, openSeries } from '../lib/resume';
-import { Series } from '../types';
+import { Series, type ScraperCapabilities } from '../types';
 import { api } from '../lib/api';
 import { anilistApi, SearchFilters as ISearchFilters } from '../lib/anilist';
 import SeriesCard from '../components/SeriesCard';
@@ -26,6 +26,7 @@ import {
 import { useScraperStatus } from '../lib/useScraperStatus';
 import {
   getProviderErrorInfo,
+  getUnavailableProviderError,
   type ProviderErrorInfo,
   type ProviderSearchStatus,
 } from '../lib/provider-status';
@@ -174,6 +175,22 @@ const Home: React.FC<HomeProps> = ({
   const showProviderHealth =
     isDiscoveryMode && (globalSearchSource === 'AllProviders' || isProviderSource(globalSearchSource));
   const { health: scraperHealth, queue: scraperQueue } = useScraperStatus(showProviderHealth);
+
+  const resolveScraperCapabilities = useCallback(
+    async (signal?: AbortSignal): Promise<ScraperCapabilities | null> => {
+      if (scraperHealth?.capabilities) {
+        return scraperHealth.capabilities;
+      }
+      try {
+        const health = await api.getScraperHealth({ signal });
+        return health?.capabilities ?? null;
+      } catch {
+        // Offline or unstubbed health endpoints degrade gracefully to live provider searches.
+        return null;
+      }
+    },
+    [scraperHealth?.capabilities],
+  );
   const activeProviderIds = useMemo(() => {
     if (globalSearchSource === 'AllProviders') {
       return allProviderOptions
@@ -447,27 +464,41 @@ const Home: React.FC<HomeProps> = ({
     const providers = allProviderOptions
       .map((provider) => provider.id)
       .filter((providerId) => providerBaseUrl(providerId));
-    const totalProviders = providers.length;
     const token = ++searchAllProvidersTokenRef.current;
-    const initialStatuses = providers.reduce(
-      (acc, providerId) => {
-        acc[providerId] = 'pending';
-        return acc;
-      },
-      {} as Record<ProviderType, ProviderSearchStatus>,
+
+    const capabilities = await resolveScraperCapabilities(signal);
+    if (searchAllProvidersTokenRef.current !== token || signal?.aborted) return;
+
+    const capabilityByProvider = new Map(
+      (capabilities?.providers ?? []).map((entry) => [entry.provider, entry]),
     );
+    const availableProviders = providers.filter((providerId) => {
+      const cap = capabilityByProvider.get(providerId);
+      return !cap || cap.available;
+    });
+    const totalProviders = availableProviders.length;
+
+    const initialStatuses: Partial<Record<ProviderType, ProviderSearchStatus>> = {};
+    const initialErrors: Partial<Record<ProviderType, ProviderErrorInfo>> = {};
+    for (const providerId of providers) {
+      const cap = capabilityByProvider.get(providerId);
+      if (cap && !cap.available) {
+        initialStatuses[providerId] = 'failed';
+        initialErrors[providerId] = getUnavailableProviderError(cap);
+      } else {
+        initialStatuses[providerId] = 'pending';
+      }
+    }
 
     setSearchPendingProviders(totalProviders);
     setSearchResults([]);
     setSearchHasMore(false);
     setSearchLoadingMore(false);
     setSearchProviderStatuses(initialStatuses);
-    setSearchProviderErrors({});
+    setSearchProviderErrors(initialErrors);
     setSearchError(null);
     if (totalProviders === 0) {
       setLoading(false);
-      setSearchProviderStatuses({});
-      setSearchProviderErrors({});
       return;
     }
 
@@ -475,7 +506,7 @@ const Home: React.FC<HomeProps> = ({
     let anyHasNextPage = false;
 
     await Promise.allSettled(
-      providers.map(async (providerId) => {
+      availableProviders.map(async (providerId) => {
         try {
           const meta = await api.searchProviderSeriesMeta(trimmed, providerId, page, { signal });
           if (searchAllProvidersTokenRef.current !== token || signal?.aborted) return;
@@ -578,6 +609,21 @@ const Home: React.FC<HomeProps> = ({
       }
       if (isProviderSource(globalSearchSource)) {
         try {
+          const capabilities = await resolveScraperCapabilities(signal);
+          if (signal.aborted) return;
+          const cap = capabilities?.providers?.find(
+            (entry) => entry.provider === globalSearchSource,
+          );
+          if (cap && !cap.available) {
+            const errorInfo = getUnavailableProviderError(cap);
+            setSearchResults([]);
+            setSearchHasMore(false);
+            setSearchError(errorInfo.message);
+            setSearchProviderStatuses({ [globalSearchSource]: 'failed' });
+            setSearchProviderErrors({ [globalSearchSource]: errorInfo });
+            return;
+          }
+
           setSearchProviderStatuses({ [globalSearchSource]: 'pending' });
           setSearchProviderErrors({});
           const meta = await api.searchProviderSeriesMeta(globalSearchQuery, globalSearchSource, page, { signal });

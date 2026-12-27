@@ -6,6 +6,8 @@ import { appendFile, mkdir, readFile, rename, stat, unlink } from 'node:fs/promi
 import path from 'node:path';
 import { redactSensitiveText } from './perf-monitor.ts';
 
+import type { ScraperCapabilities } from './scraper-service.ts';
+
 export type ScraperOperation = 'search' | 'details' | 'chapters' | 'chapter' | 'image';
 
 export interface ScraperLogEvent {
@@ -52,6 +54,7 @@ export interface ScraperLogHealth {
   avgDurationMs: number;
   providers: ScraperProviderHealth[];
   recentErrors: ScraperLogEvent[];
+  capabilities?: ScraperCapabilities;
 }
 
 export interface ScraperLoggingStatus {

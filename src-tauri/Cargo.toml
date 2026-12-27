@@ -1,6 +1,6 @@
 [package]
 name = "manverse"
-version = "2.1.3"
+version = "2.1.4"
 description = "ManVerse Desktop — Universal Manga & Manhwa Reader"
 authors = ["ManVerse Contributors"]
 license = "Apache-2.0"

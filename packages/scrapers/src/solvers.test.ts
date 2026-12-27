@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BrowserPool } from './browser/pool.ts';
 import { ProviderHttpClient } from './http/client.ts';
-import { buildEzSolverLaunchArgs, isEzSolverHeadless } from './solvers/ezsolver/chrome.ts';
+import {
+  buildEzSolverLaunchArgs,
+  isEzSolverHeadless,
+  resolveEzSolverWindowMode,
+  sanitizeHeadlessUserAgent,
+} from './solvers/ezsolver/chrome.ts';
 import { fetchTextWithClearance } from './solvers/fetch.ts';
 import { createQueue } from './solvers/queue.ts';
 import {
@@ -330,35 +335,93 @@ test('fetchTextWithClearance falls back to BrowserPool.harvestClearance when sol
   assert.equal(httpCalls, 2);
 });
 
-test('EzSolver launches silently with --headless=new by default and honors opt-out', () => {
-  assert.equal(isEzSolverHeadless({}), true);
-  assert.equal(isEzSolverHeadless({ MANVERSE_SOLVER_HEADLESS: 'true' }), true);
-  assert.equal(isEzSolverHeadless({ MANVERSE_SOLVER_HEADLESS: 'false' }), false);
+test('EzSolver defaults to headful off-screen on desktop and honors headless/visible overrides', () => {
+  assert.equal(resolveEzSolverWindowMode({}, 'win32'), 'offscreen');
+  assert.equal(resolveEzSolverWindowMode({}, 'darwin'), 'offscreen');
+  assert.equal(resolveEzSolverWindowMode({ DISPLAY: ':0' }, 'linux'), 'offscreen');
+  assert.equal(resolveEzSolverWindowMode({}, 'linux'), 'headless');
+  assert.equal(resolveEzSolverWindowMode({ MANVERSE_SOLVER_HEADLESS: 'true' }, 'win32'), 'headless');
+  assert.equal(resolveEzSolverWindowMode({ MANVERSE_SOLVER_VISIBLE: 'true' }, 'win32'), 'visible');
+  assert.equal(resolveEzSolverWindowMode({ MANVERSE_SOLVER_HEADLESS: 'false' }, 'win32'), 'visible');
+  assert.equal(isEzSolverHeadless({}, 'win32'), false);
+  assert.equal(isEzSolverHeadless({}, 'linux', false), true);
 
-  const winArgs = buildEzSolverLaunchArgs('C:\\Temp\\ez', {}, 'win32');
-  assert.ok(winArgs.includes('--headless=new'));
-  assert.ok(winArgs.includes('--disable-gpu'));
-  assert.ok(winArgs.includes('--user-data-dir=C:\\Temp\\ez'));
+  const winDefaultArgs = buildEzSolverLaunchArgs('C:\\Temp\\ez', {}, 'win32');
+  assert.ok(!winDefaultArgs.includes('--headless=new'));
+  assert.ok(!winDefaultArgs.includes('--disable-gpu'));
+  assert.ok(winDefaultArgs.includes('--window-position=-24000,-24000'));
+  assert.ok(winDefaultArgs.includes('--window-size=1280,800'));
+  assert.ok(winDefaultArgs.includes('--disable-backgrounding-occluded-windows'));
+  assert.ok(winDefaultArgs.includes('--disable-blink-features=AutomationControlled'));
+  assert.ok(winDefaultArgs.includes('--user-data-dir=C:\\Temp\\ez'));
 
-  const winGpuOptOut = buildEzSolverLaunchArgs(
+  const macDefaultArgs = buildEzSolverLaunchArgs('/tmp/ez', {}, 'darwin');
+  assert.ok(!macDefaultArgs.includes('--headless=new'));
+  assert.ok(macDefaultArgs.includes('--window-position=-24000,-24000'));
+
+  const linuxHeadlessArgs = buildEzSolverLaunchArgs('/tmp/ez', {}, 'linux');
+  assert.ok(linuxHeadlessArgs.includes('--headless=new'));
+
+  const winHeadlessArgs = buildEzSolverLaunchArgs(
     'C:\\Temp\\ez',
-    { PUPPETEER_DISABLE_GPU: 'false' },
+    { MANVERSE_SOLVER_HEADLESS: 'true' },
     'win32',
   );
-  assert.ok(winGpuOptOut.includes('--headless=new'));
-  assert.ok(!winGpuOptOut.includes('--disable-gpu'));
-
-  const macArgs = buildEzSolverLaunchArgs('/tmp/ez', {}, 'darwin');
-  assert.ok(macArgs.includes('--headless=new'));
-  assert.ok(!macArgs.includes('--disable-gpu'));
-
-  const linuxArgs = buildEzSolverLaunchArgs('/tmp/ez', {}, 'linux');
-  assert.ok(linuxArgs.includes('--headless=new'));
+  assert.ok(winHeadlessArgs.includes('--headless=new'));
+  assert.ok(winHeadlessArgs.includes('--disable-gpu'));
 
   const visibleArgs = buildEzSolverLaunchArgs(
-    '/tmp/ez',
-    { MANVERSE_SOLVER_HEADLESS: 'false' },
+    'C:\\Temp\\ez',
+    { MANVERSE_SOLVER_VISIBLE: 'true' },
     'win32',
   );
   assert.ok(!visibleArgs.includes('--headless=new'));
+  assert.ok(!visibleArgs.includes('--window-position=-24000,-24000'));
+  assert.ok(visibleArgs.includes('--window-size=1280,800'));
+
+  assert.equal(
+    sanitizeHeadlessUserAgent('Mozilla/5.0 HeadlessChrome/134.0.0.0 Safari/537.36'),
+    'Mozilla/5.0 Chrome/134.0.0.0 Safari/537.36',
+  );
+  assert.equal(
+    sanitizeHeadlessUserAgent('Mozilla/5.0 HeadlessEdg/134.0.0.0 Safari/537.36'),
+    'Mozilla/5.0 Edg/134.0.0.0 Safari/537.36',
+  );
+});
+
+test('AutoPageSolver coalesces concurrent initial unreachable FlareSolverr probes', async () => {
+  let flareCalls = 0;
+  let ezCalls = 0;
+
+  const auto = new AutoPageSolver({
+    flaresolverr: {
+      id: 'flaresolverr',
+      fetchPage: async () => {
+        flareCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        throw new ScraperError('BROWSER_UNAVAILABLE', 'FlareSolverr unreachable');
+      },
+      fetchResource: async () => assert.fail('not used'),
+      close: async () => {},
+    },
+    createEzSolver: () => ({
+      id: 'ezsolver',
+      fetchPage: async (_provider, req) => {
+        ezCalls += 1;
+        return { url: req.url, status: 200, html: '<title>OK</title>' };
+      },
+      fetchResource: async () => assert.fail('not used'),
+      close: async () => {},
+    }),
+  });
+
+  const [a, b] = await Promise.all([
+    auto.fetchPage('Toonily', { url: URL_OK }),
+    auto.fetchPage('MangaGG', { url: 'https://mangagg.com/comic/a/' }),
+  ]);
+
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal(flareCalls, 1);
+  assert.equal(ezCalls, 2);
 });

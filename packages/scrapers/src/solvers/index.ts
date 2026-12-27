@@ -48,6 +48,7 @@ export class AutoPageSolver implements PageSolver {
   private readonly now: () => number;
   private ezsolver: PageSolver | null = null;
   private flareSolverrDownUntil = 0;
+  private flareSolverrFallbackProbe: Promise<void> | null = null;
 
   constructor(options: AutoPageSolverOptions = {}) {
     this.flaresolverr =
@@ -67,10 +68,18 @@ export class AutoPageSolver implements PageSolver {
     runFlareSolverr: () => Promise<T>,
     runEzSolver: (ezsolver: PageSolver) => Promise<T>,
   ): Promise<T> {
+    if (this.flareSolverrFallbackProbe) {
+      await this.flareSolverrFallbackProbe.catch(() => {});
+    }
     if (this.now() < this.flareSolverrDownUntil) {
       return runEzSolver(this.getEzSolver());
     }
 
+    let resolveProbe: (() => void) | undefined;
+    const probe = new Promise<void>((resolve) => {
+      resolveProbe = resolve;
+    });
+    this.flareSolverrFallbackProbe = probe;
     try {
       return await runFlareSolverr();
     } catch (error) {
@@ -79,6 +88,11 @@ export class AutoPageSolver implements PageSolver {
       }
       this.flareSolverrDownUntil = this.now() + this.cooldownMs;
       return runEzSolver(this.getEzSolver());
+    } finally {
+      if (this.flareSolverrFallbackProbe === probe) {
+        this.flareSolverrFallbackProbe = null;
+      }
+      resolveProbe?.();
     }
   }
 

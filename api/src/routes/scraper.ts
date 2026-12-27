@@ -79,6 +79,24 @@ const healthSchema: z.ZodType<ScraperLogHealth> = z.object({
     }),
   ),
   recentErrors: z.array(eventSchema),
+  capabilities: z
+    .object({
+      browserAvailable: z.boolean(),
+      browserName: z.string().nullable(),
+      solverMode: z.enum(['flaresolverr', 'ezsolver', 'auto', 'none']),
+      flareSolverrReachable: z.boolean(),
+      checkedAt: z.string(),
+      providers: z.array(
+        z.object({
+          provider: providerEnumSchema,
+          mode: z.enum(['http', 'browser', 'challenge']),
+          requiresBrowser: z.boolean(),
+          available: z.boolean(),
+          reason: z.string().optional(),
+        }),
+      ),
+    })
+    .optional(),
 });
 
 const statusSchema: z.ZodType<ScraperLoggingStatus> = z.object({
@@ -153,7 +171,12 @@ const healthRoute = createRoute({
   },
 });
 
-scraper.openapi(healthRoute, (c) => jsonSuccess(c, scraperLogger.health()));
+scraper.openapi(healthRoute, async (c) =>
+  jsonSuccess(c, {
+    ...scraperLogger.health(),
+    capabilities: await ScraperService.getRuntimeCapabilities(),
+  }),
+);
 
 const eventsRoute = createRoute({
   method: 'get',

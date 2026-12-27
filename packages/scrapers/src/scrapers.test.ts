@@ -13,7 +13,7 @@ import {
   readDevToolsActivePort,
   waitForDevToolsWsUrl,
 } from './browser/pool.ts';
-import { discoverBrowserExecutable } from './browser/discover.ts';
+import { detectBrowserInfo, discoverBrowserExecutable } from './browser/discover.ts';
 import { ProviderHttpClient, isCloudflareChallenge } from './http/client.ts';
 import { CookieJar } from './http/cookie-jar.ts';
 import { AsuraScansScraper } from './providers/asura.ts';
@@ -222,6 +222,25 @@ describe('discoverBrowserExecutable', () => {
       }),
       'C:\\Custom\\chrome.exe',
     );
+  });
+
+  it('detectBrowserInfo reports browser name and availability cleanly', () => {
+    const missing = detectBrowserInfo({
+      platform: 'win32',
+      env: {},
+      existsSync: () => false,
+      readdirSync: () => [],
+    });
+    assert.deepEqual(missing, { available: false, executablePath: null, name: null });
+
+    const edge = detectBrowserInfo({
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
+      existsSync: (t) => t.endsWith('msedge.exe'),
+      readdirSync: () => [],
+    });
+    assert.equal(edge.available, true);
+    assert.equal(edge.name, 'Microsoft Edge');
   });
 });
 

@@ -7,7 +7,7 @@ client. It is used only after a Cloudflare challenge.
 
 ```bash
 MANVERSE_SOLVER=ezsolver pnpm dev
-MANVERSE_SOLVER=none ./ManVerse_2.1.3_amd64.AppImage
+MANVERSE_SOLVER=none ./ManVerse_2.1.4_amd64.AppImage
 ```
 
 A value set while running `pnpm build:desktop` becomes that build's default.
@@ -20,16 +20,19 @@ Set these on the API process (the desktop app passes them on to its sidecar):
 |---|---|---|
 | `MANVERSE_SOLVER` | `flaresolverr` (`auto` in desktop) | `flaresolverr`, `ezsolver`, `auto`, or `none` |
 | `MANVERSE_SOLVER_URL` | `http://127.0.0.1:8191` | Server for `flaresolverr` (`FLARESOLVERR_URL` also works) |
-| `MANVERSE_SOLVER_HEADLESS` | `true` | Set to `false` to open a visible Chrome/Edge window for `ezsolver` debugging |
+| `MANVERSE_SOLVER_VISIBLE` | `false` | Set to `true` to show the `ezsolver` browser window for debugging |
+| `MANVERSE_SOLVER_HEADLESS` | auto | Set to `true` to force `--headless=new` (`false` forces a visible window) |
 
 The API prints `ManVerse page solver: <name>` when it starts.
 
 - **`flaresolverr`** is any server that speaks the API below, so a rewrite plugs in by changing the
   URL. Image fetching and real status codes need the patched copy in `EzSolver/FlareSolverr`; the
   published FlareSolverr image has neither.
-- **`ezsolver`** runs inside the API process and needs no server. It launches Chrome/Edge silently
-  in background headless mode (`--headless=new`, with no visible window popup; set
-  `MANVERSE_SOLVER_HEADLESS=false` to inspect a visible window, using Xvfb on headless servers).
+- **`ezsolver`** runs inside the API process with **no Docker container or external server**. On
+  Windows, macOS, and desktop Linux it launches your system Chrome/Edge/Brave as a real headful
+  browser kept off-screen (or inside a private `Xvfb` display on Linux when available), preserving
+  real TLS/GPU/Cloudflare solving without popping up over your app. Displayless Linux servers
+  without `Xvfb` fall back cleanly to `--headless=new`.
 - **`auto`** tries `flaresolverr` first and seamlessly falls back to `ezsolver` if FlareSolverr is
   not running locally.
 

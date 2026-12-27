@@ -179,4 +179,66 @@ describe('AniListMangaSchema.stats', () => {
     expect(nullItemsParsed.stats?.scoreDistribution).toEqual([{ score: 80, amount: 42 }]);
     expect(nullItemsParsed.stats?.statusDistribution).toEqual([{ status: 'CURRENT', amount: 10 }]);
   });
+
+  it('parses +18 / adult or sparse AniList responses with null recommendations and null metadata fields', () => {
+    const parsed = AniListMangaSchema.parse({
+      id: 166581,
+      title: {
+        romaji: null,
+        english: 'MILF Hunter in Another World',
+        native: null,
+        userPreferred: null,
+      },
+      synonyms: [null, 'Alt Title'],
+      description: null,
+      coverImage: {
+        extraLarge: null,
+        large: 'https://s4.anilist.co/file/anilistcdn/media/manga/cover/medium/166581.jpg',
+        medium: null,
+        color: null,
+      },
+      bannerImage: null,
+      status: null,
+      format: null,
+      chapters: null,
+      volumes: null,
+      genres: ['Action', null, 'Hentai'],
+      tags: [{ id: 1, name: 'Isekai', rank: null, isMediaSpoiler: null }, null],
+      averageScore: null,
+      popularity: null,
+      favourites: null,
+      rankings: [{ id: 1, rank: 10, type: null, allTime: null, context: null }, null],
+      characters: {
+        edges: [null, { role: null, node: { id: null, name: { full: null }, image: null } }],
+      },
+      staff: null,
+      recommendations: {
+        nodes: [
+          {
+            mediaRecommendation: {
+              id: 2001,
+              title: { romaji: 'Valid Rec', english: null, native: null },
+              coverImage: { large: 'https://s4.anilist.co/rec.jpg', medium: null },
+              genres: ['Fantasy', null],
+            },
+          },
+          { mediaRecommendation: null },
+          null,
+        ],
+      },
+      siteUrl: null,
+    });
+
+    expect(parsed.id).toBe(166581);
+    expect(parsed.title.romaji).toBe('');
+    expect(parsed.title.english).toBe('MILF Hunter in Another World');
+    expect(parsed.coverImage.large).toBe(
+      'https://s4.anilist.co/file/anilistcdn/media/manga/cover/medium/166581.jpg',
+    );
+    expect(parsed.coverImage.extraLarge).toBeUndefined();
+    expect(parsed.genres).toEqual(['Action', 'Hentai']);
+    expect(parsed.recommendations?.nodes).toHaveLength(1);
+    expect(parsed.recommendations?.nodes[0]?.mediaRecommendation.id).toBe(2001);
+    expect(parsed.siteUrl).toBeUndefined();
+  });
 });

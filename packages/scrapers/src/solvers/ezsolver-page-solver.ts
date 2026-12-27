@@ -8,7 +8,6 @@ import { ScraperError } from '../types.ts';
 import { isChallengeText } from './challenge.ts';
 import {
   Browser,
-  isEzSolverHeadless,
   startXvfbIfNeeded,
   type Display,
   type Page,
@@ -46,9 +45,9 @@ interface Settled {
 }
 
 /**
- * EzSolver as a page solver: launches Chrome/Edge silently (`--headless=new` by default,
- * or a visible window + Xvfb when `MANVERSE_SOLVER_HEADLESS=false`) and waits for any check
- * to clear without interactive clicking.
+ * EzSolver as a page solver: launches Chrome/Edge in real headful mode kept off-screen
+ * (or inside a private Xvfb display on Linux, with headless fallback on displayless Linux)
+ * and waits for any check to clear without popping open in front of the user.
  */
 export class EzSolverPageSolver implements PageSolver {
   readonly id = 'ezsolver';
@@ -90,11 +89,17 @@ export class EzSolverPageSolver implements PageSolver {
     if (!executable) {
       throw new ScraperError('BROWSER_UNAVAILABLE', 'No system Chromium/Chrome/Edge executable found');
     }
-    if (!isEzSolverHeadless()) {
+    if (
+      process.platform === 'linux' &&
+      process.env.MANVERSE_SOLVER_HEADLESS !== 'true' &&
+      process.env.MANVERSE_SOLVER_VISIBLE !== 'true'
+    ) {
       this.display ??= await startXvfbIfNeeded();
     }
     this.profile ??= await mkdtemp(path.join(tmpdir(), 'manverse-ezsolver-'));
-    this.browser = await Browser.launch(executable, this.profile);
+    this.browser = await Browser.launch(executable, this.profile, {
+      displayName: this.display?.name ?? null,
+    });
     return this.browser;
   }
 

@@ -60,7 +60,7 @@ const WhereToRead: React.FC<WhereToReadProps> = ({
             : match
               ? { label: 'Matched', className: 'text-emerald-400' }
               : status === 'failed'
-                ? { label: 'Unavailable', className: 'text-rose-400/90' }
+                ? { label: errors[provider]?.label ?? 'Unavailable', className: 'text-rose-400/90' }
                 : { label: 'Not found', className: 'text-gray-400' };
 
         return (

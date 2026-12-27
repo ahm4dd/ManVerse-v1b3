@@ -1,3 +1,5 @@
+import type { ScraperProviderCapability } from '../types';
+
 export type ProviderSearchStatus = 'pending' | 'success' | 'failed';
 
 export type ProviderErrorTone = 'rate' | 'blocked' | 'timeout' | 'busy' | 'error';
@@ -15,6 +17,7 @@ type NormalizedError = {
 };
 
 const RATE_LIMIT_PATTERNS = [/rate limit/i, /too many/i, /429/];
+const SITE_DOWN_PATTERNS = [/server is not responding/i, /\b521\b/];
 const BLOCK_PATTERNS = [/access block/i, /blocked/i, /forbidden/i, /captcha/i, /cloudflare/i];
 const BROWSER_UNAVAILABLE_PATTERNS = [
   /browser_unavailable/i,
@@ -54,7 +57,15 @@ export const getProviderErrorInfo = (error: unknown): ProviderErrorInfo => {
     return {
       label: 'Browser missing',
       message:
-        'Requires Microsoft Edge, Google Chrome, or Brave installed locally (or PUPPETEER_EXECUTABLE_PATH / FlareSolverr).',
+        'Requires Google Chrome, Microsoft Edge, or Brave installed locally (or PUPPETEER_EXECUTABLE_PATH / FlareSolverr).',
+      tone: 'error',
+    };
+  }
+
+  if (status === 521 || matchesPattern(combined, SITE_DOWN_PATTERNS)) {
+    return {
+      label: 'Site down',
+      message: 'Provider server is currently down (HTTP 521). Try another provider.',
       tone: 'error',
     };
   }
@@ -64,6 +75,15 @@ export const getProviderErrorInfo = (error: unknown): ProviderErrorInfo => {
       label: 'Rate limited',
       message: 'Provider is throttling requests. Pause for a bit and retry.',
       tone: 'rate',
+    };
+  }
+
+  if (code === 'CLOUDFLARE_CHALLENGE') {
+    return {
+      label: 'Blocked',
+      message:
+        'Blocked by Cloudflare protection. Ensure Chrome/Edge is up to date or run FlareSolverr.',
+      tone: 'blocked',
     };
   }
 
@@ -123,3 +143,13 @@ export const getProviderStatusMeta = (
   }
   return { label: error?.label ?? 'Failed', tone: 'failed' };
 };
+
+export const getUnavailableProviderError = (
+  capability: ScraperProviderCapability,
+): ProviderErrorInfo => ({
+  label: 'Browser missing',
+  message:
+    capability.reason ??
+    'Requires Google Chrome, Microsoft Edge, or Brave installed locally (or FlareSolverr).',
+  tone: 'error',
+});

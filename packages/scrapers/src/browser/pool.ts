@@ -279,6 +279,7 @@ function buildLaunchArgs(options: BrowserPoolOptions, userDataDir: string): stri
     '--lang=en-US,en',
     '--no-sandbox',
     '--disable-setuid-sandbox',
+    '--disable-blink-features=AutomationControlled',
   );
 
   const disableGpu =
